@@ -92,6 +92,52 @@ impl Canvas {
         self.mark_dirty(IRect { x: x as u32, y: y as u32, w: 1, h: 1 });
     }
 
+    /// Lesen ohne Bounds-Check auf i32 (Aufrufer garantiert x < w, y < h).
+    #[inline]
+    pub fn get_raw(&self, x: u32, y: u32) -> Rgba {
+        let i = self.idx(x, y);
+        [self.pixels[i], self.pixels[i + 1], self.pixels[i + 2], self.pixels[i + 3]]
+    }
+
+    /// Schreiben ohne Dirty-Markierung – Aufrufer muss `mark_dirty` selbst aufrufen.
+    #[inline]
+    pub fn put_raw(&mut self, x: u32, y: u32, c: Rgba) {
+        let i = self.idx(x, y);
+        self.pixels[i..i + 4].copy_from_slice(&c);
+    }
+
+    /// Schneidet ein (evtl. teilweise außerhalb liegendes) Rechteck auf die Leinwand zu.
+    pub fn clip_rect(&self, x: i32, y: i32, w: i32, h: i32) -> Option<IRect> {
+        let x0 = x.max(0);
+        let y0 = y.max(0);
+        let x1 = (x + w).min(self.width as i32);
+        let y1 = (y + h).min(self.height as i32);
+        (x1 > x0 && y1 > y0).then(|| IRect { x: x0 as u32, y: y0 as u32, w: (x1 - x0) as u32, h: (y1 - y0) as u32 })
+    }
+
+    pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: Rgba) {
+        let Some(r) = self.clip_rect(x, y, w, h) else { return };
+        for yy in r.y..r.y + r.h {
+            for xx in r.x..r.x + r.w {
+                self.put_raw(xx, yy, c);
+            }
+        }
+        self.mark_dirty(r);
+    }
+
+    /// Ersetzt im Rechteck alle Pixel der Farbe `from` durch `to` (Farb-Radierer).
+    pub fn replace_in_rect(&mut self, x: i32, y: i32, w: i32, h: i32, from: Rgba, to: Rgba) {
+        let Some(r) = self.clip_rect(x, y, w, h) else { return };
+        for yy in r.y..r.y + r.h {
+            for xx in r.x..r.x + r.w {
+                if self.get_raw(xx, yy) == from {
+                    self.put_raw(xx, yy, to);
+                }
+            }
+        }
+        self.mark_dirty(r);
+    }
+
     /// Alpha-Blending (source-over) eines Pixels.
     pub fn blend_pixel(&mut self, x: i32, y: i32, c: Rgba) {
         if c[3] == 255 {

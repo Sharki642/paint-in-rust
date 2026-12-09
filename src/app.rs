@@ -3,7 +3,9 @@
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::canvas::{Canvas, Dirty, WHITE};
+use crate::tools::{self, Btn, CanvasView, Colors, OverlayCtx, Pos, Tool, ToolCtx, ToolKind, ToolSettings};
 use crate::ui;
+use crate::ui::palette::PaletteUi;
 
 pub const MIN_ZOOM: f32 = 0.125;
 pub const MAX_ZOOM: f32 = 8.0;
@@ -38,6 +40,17 @@ pub struct PaintApp {
     pub show_statusbar: bool,
     pub ribbon_tab: RibbonTab,
 
+    // Werkzeuge & Farben
+    pub colors: Colors,
+    pub palette: PaletteUi,
+    pub settings: ToolSettings,
+    pub tool_kind: ToolKind,
+    prev_tool: ToolKind,
+    tool: Box<dyn Tool>,
+    /// Maustaste, mit der gerade auf der Leinwand gezeichnet wird.
+    active_btn: Option<Btn>,
+    last_tool_pos: Pos,
+
     /// Neue Leinwandgröße während des Ziehens an einem Anfasser.
     pub resize_preview: Option<(u32, u32)>,
 
@@ -61,11 +74,47 @@ impl PaintApp {
             cursor_pos: None,
             show_statusbar: true,
             ribbon_tab: RibbonTab::Home,
+            colors: Colors { color1: [0, 0, 0, 255], color2: WHITE },
+            palette: PaletteUi::default(),
+            settings: ToolSettings::default(),
+            tool_kind: ToolKind::Pencil,
+            prev_tool: ToolKind::Pencil,
+            tool: tools::make_tool(ToolKind::Pencil),
+            active_btn: None,
+            last_tool_pos: Pos { x: 0, y: 0 },
             resize_preview: None,
             drawn_zoom: 1.0,
             last_offset: Vec2::ZERO,
             last_viewport: Rect::NOTHING,
             pending_scroll: None,
+        }
+    }
+
+    // ---------- Werkzeuge ----------
+
+    pub fn select_tool(&mut self, kind: ToolKind) {
+        if kind == self.tool_kind {
+            return;
+        }
+        if kind == ToolKind::Picker {
+            self.prev_tool = self.tool_kind;
+        }
+        self.tool_kind = kind;
+        self.tool = tools::make_tool(kind);
+        self.active_btn = None;
+    }
+
+    /// Führt ein Tool-Ereignis mit frisch gebautem `ToolCtx` aus.
+    fn run_tool(&mut self, f: impl FnOnce(&mut dyn Tool, &mut ToolCtx)) {
+        let mut ctx = ToolCtx {
+            canvas: &mut self.canvas,
+            colors: &mut self.colors,
+            settings: &self.settings,
+            back_to_previous_tool: false,
+        };
+        f(self.tool.as_mut(), &mut ctx);
+        if ctx.back_to_previous_tool {
+            self.select_tool(self.prev_tool);
         }
     }
 
@@ -144,7 +193,7 @@ impl PaintApp {
         }
         self.drawn_zoom = self.zoom;
 
-        let mut area = egui::ScrollArea::both().auto_shrink([false, false]);
+        let mut area = egui::ScrollArea::both().auto_shrink([false, false]).drag_to_scroll(false);
         if let Some(off) = self.pending_scroll.take() {
             area = area.scroll_offset(off);
         }
@@ -174,15 +223,28 @@ impl PaintApp {
             painter.image(tex.id(), canvas_rect, uv, Color32::WHITE);
         }
 
-        // Leinwand-Interaktion (Tools kommen in Meilenstein 2)
+        // Leinwand-Interaktion
         let resp = ui.interact(canvas_rect, ui.id().with("canvas"), Sense::click_and_drag());
-        self.cursor_pos = resp.hover_pos().map(|p| {
+        let to_img = |p: Pos2| {
             let v = (p - canvas_rect.min) / zoom;
-            (v.x.floor() as i32, v.y.floor() as i32)
-        });
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+            Pos { x: v.x.floor() as i32, y: v.y.floor() as i32 }
+        };
+        let hover = resp.hover_pos().map(to_img);
+        self.cursor_pos = hover.map(|p| (p.x, p.y));
+        if resp.hovered() || self.active_btn.is_some() {
+            ui.ctx().set_cursor_icon(self.tool.cursor());
         }
+        self.handle_tool_input(ui, &resp, to_img);
+
+        // Tool-Overlay (z. B. Radierer-Quadrat), auf die Leinwand beschnitten
+        let overlay_painter = ui.painter_at(canvas_rect.intersect(ui.clip_rect()));
+        let ov = OverlayCtx {
+            view: CanvasView { rect: canvas_rect, zoom },
+            hover,
+            settings: &self.settings,
+            colors: &self.colors,
+        };
+        self.tool.draw_overlay(&overlay_painter, &ov);
 
         // Anfasser zum Ändern der Leinwandgröße
         let hs = HANDLE_SIZE;
@@ -233,6 +295,57 @@ impl PaintApp {
     }
 }
 
+impl PaintApp {
+    /// Übersetzt Maus-Ereignisse in on_press / on_drag / on_release.
+    fn handle_tool_input(&mut self, ui: &egui::Ui, resp: &egui::Response, to_img: impl Fn(Pos2) -> Pos) {
+        let (latest, p_pressed, s_pressed, p_down, s_down) = ui.input(|i| {
+            (
+                i.pointer.latest_pos(),
+                i.pointer.primary_pressed(),
+                i.pointer.secondary_pressed(),
+                i.pointer.primary_down(),
+                i.pointer.secondary_down(),
+            )
+        });
+
+        match self.active_btn {
+            None => {
+                if !resp.hovered() || self.resize_preview.is_some() {
+                    return;
+                }
+                let btn = if p_pressed {
+                    Btn::Primary
+                } else if s_pressed {
+                    Btn::Secondary
+                } else {
+                    return;
+                };
+                let Some(p) = latest else { return };
+                let pos = to_img(p);
+                self.active_btn = Some(btn);
+                self.last_tool_pos = pos;
+                self.run_tool(|t, c| t.on_press(c, pos, btn));
+            }
+            Some(btn) => {
+                let down = match btn {
+                    Btn::Primary => p_down,
+                    Btn::Secondary => s_down,
+                };
+                let pos = latest.map(&to_img).unwrap_or(self.last_tool_pos);
+                if down {
+                    if pos != self.last_tool_pos {
+                        self.last_tool_pos = pos;
+                        self.run_tool(|t, c| t.on_drag(c, pos));
+                    }
+                } else {
+                    self.active_btn = None;
+                    self.run_tool(|t, c| t.on_release(c, pos));
+                }
+            }
+        }
+    }
+}
+
 impl eframe::App for PaintApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_shortcuts(ctx);
@@ -245,5 +358,9 @@ impl eframe::App for PaintApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::default().fill(WORKSPACE_BG))
             .show(ctx, |ui| self.canvas_view(ui));
+        ui::palette::edit_colors_window(ctx, &mut self.colors, &mut self.palette);
+
+        // Änderungen aus diesem Frame sofort hochladen (nur Dirty Rect)
+        self.sync_texture(ctx);
     }
 }

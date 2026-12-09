@@ -1,5 +1,7 @@
 mod app;
 mod canvas;
+mod raster;
+mod tools;
 mod ui;
 
 use eframe::egui;
