@@ -37,6 +37,8 @@ pub struct Canvas {
     height: u32,
     pixels: Vec<u8>,
     dirty: Dirty,
+    /// Wird bei jeder Pixeländerung erhöht – damit erkennt die App „ungespeichert“.
+    revision: u64,
 }
 
 #[allow(dead_code)] // Teile davon werden erst in späteren Meilensteinen benutzt
@@ -49,7 +51,18 @@ impl Canvas {
             height,
             pixels: fill.repeat((width * height) as usize),
             dirty: Dirty::Full,
+            revision: 0,
         }
+    }
+
+    /// Erzeugt eine Leinwand aus vorhandenen RGBA-Daten (z. B. geladenes Bild).
+    pub fn from_rgba(width: u32, height: u32, pixels: Vec<u8>) -> Self {
+        assert_eq!(pixels.len(), (width * height * 4) as usize);
+        Self { width, height, pixels, dirty: Dirty::Full, revision: 0 }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn width(&self) -> u32 {
@@ -163,7 +176,7 @@ impl Canvas {
         for px in self.pixels.chunks_exact_mut(4) {
             px.copy_from_slice(&c);
         }
-        self.dirty = Dirty::Full;
+        self.mark_all_dirty();
     }
 
     /// Ändert die Leinwandgröße; Inhalt bleibt oben links erhalten,
@@ -184,10 +197,11 @@ impl Canvas {
         self.width = new_w;
         self.height = new_h;
         self.pixels = out;
-        self.dirty = Dirty::Full;
+        self.mark_all_dirty();
     }
 
     pub fn mark_dirty(&mut self, r: IRect) {
+        self.revision += 1;
         self.dirty = match self.dirty {
             Dirty::None => Dirty::Rect(r),
             Dirty::Full => Dirty::Full,
@@ -196,6 +210,7 @@ impl Canvas {
     }
 
     pub fn mark_all_dirty(&mut self) {
+        self.revision += 1;
         self.dirty = Dirty::Full;
     }
 

@@ -1,8 +1,11 @@
 //! Globaler App-State und Haupt-Layout.
 
+use std::path::PathBuf;
+
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::canvas::{Canvas, Dirty, WHITE};
+use crate::io;
 use crate::tools::{self, Btn, CanvasView, Colors, OverlayCtx, Pos, Tool, ToolCtx, ToolKind, ToolSettings};
 use crate::ui;
 use crate::ui::palette::PaletteUi;
@@ -22,6 +25,28 @@ pub const WORKSPACE_BG: Color32 = Color32::from_rgb(201, 211, 226);
 pub enum RibbonTab {
     Home,
     View,
+}
+
+/// Befehle aus dem File-Menü / Tastenkürzeln. Werden erst am Frame-Ende ausgeführt,
+/// weil die Datei-Dialoge blockieren.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileCmd {
+    New,
+    Open,
+    Save,
+    /// Index in `io::SAVE_FORMATS`, None = alle Formate anbieten
+    SaveAs(Option<usize>),
+    Exit,
+}
+
+/// Aktion, die auf die Antwort von „Änderungen speichern?“ wartet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PendingAction {
+    New,
+    Open,
+    /// Per Drag & Drop abgelegte Datei
+    OpenPath(PathBuf),
+    Exit,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -51,6 +76,15 @@ pub struct PaintApp {
     active_btn: Option<Btn>,
     last_tool_pos: Pos,
 
+    // Datei
+    pub path: Option<PathBuf>,
+    saved_revision: u64,
+    pub pending_cmd: Option<FileCmd>,
+    pub confirm: Option<PendingAction>,
+    pub error: Option<String>,
+    allow_close: bool,
+    last_title: String,
+
     /// Neue Leinwandgröße während des Ziehens an einem Anfasser.
     pub resize_preview: Option<(u32, u32)>,
 
@@ -67,7 +101,7 @@ impl PaintApp {
         // Strg+/Strg− zoomen die Leinwand, nicht die ganze Oberfläche.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
 
-        Self {
+        let mut app = Self {
             canvas: Canvas::new(512, 342, WHITE),
             texture: None,
             zoom: 1.0,
@@ -87,6 +121,149 @@ impl PaintApp {
             last_offset: Vec2::ZERO,
             last_viewport: Rect::NOTHING,
             pending_scroll: None,
+            path: None,
+            saved_revision: 0,
+            pending_cmd: None,
+            confirm: None,
+            error: None,
+            allow_close: false,
+            last_title: String::new(),
+        };
+        // `paint-rs bild.png` öffnet direkt eine Datei
+        if let Some(arg) = std::env::args_os().nth(1) {
+            app.open_path(PathBuf::from(arg));
+        }
+        app
+    }
+
+    // ---------- Datei ----------
+
+    pub fn is_modified(&self) -> bool {
+        self.canvas.revision() != self.saved_revision
+    }
+
+    pub fn file_name(&self) -> String {
+        io::display_name(self.path.as_deref())
+    }
+
+    fn set_document(&mut self, canvas: Canvas, path: Option<PathBuf>) {
+        self.canvas = canvas;
+        self.saved_revision = self.canvas.revision();
+        self.path = path;
+        self.active_btn = None;
+        self.resize_preview = None;
+        self.tool = tools::make_tool(self.tool_kind);
+        self.set_zoom(1.0);
+    }
+
+    pub fn open_path(&mut self, path: PathBuf) {
+        match io::load(&path) {
+            Ok(c) => self.set_document(c, Some(path)),
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// Speichern; ohne Pfad wird „Speichern unter“ gefragt. true = gespeichert.
+    fn save(&mut self) -> bool {
+        match self.path.clone() {
+            Some(p) => self.save_to(p),
+            None => self.save_as(None),
+        }
+    }
+
+    fn save_as(&mut self, format: Option<usize>) -> bool {
+        match io::pick_save(self.path.as_deref(), format) {
+            Some(p) => self.save_to(p),
+            None => false,
+        }
+    }
+
+    fn save_to(&mut self, path: PathBuf) -> bool {
+        match io::save(&self.canvas, &path) {
+            Ok(()) => {
+                self.path = Some(path);
+                self.saved_revision = self.canvas.revision();
+                true
+            }
+            Err(e) => {
+                self.error = Some(e);
+                false
+            }
+        }
+    }
+
+    /// Fragt bei ungespeicherten Änderungen nach, sonst sofort ausführen.
+    fn request(&mut self, action: PendingAction) {
+        if self.is_modified() {
+            self.confirm = Some(action);
+        } else {
+            self.perform(action);
+        }
+    }
+
+    pub fn perform(&mut self, action: PendingAction) {
+        match action {
+            PendingAction::New => self.set_document(Canvas::new(512, 342, WHITE), None),
+            PendingAction::Open => {
+                if let Some(p) = io::pick_open() {
+                    self.open_path(p);
+                }
+            }
+            PendingAction::OpenPath(p) => self.open_path(p),
+            PendingAction::Exit => self.allow_close = true,
+        }
+    }
+
+    /// Antwort auf den „Änderungen speichern?“-Dialog.
+    pub fn answer_confirm(&mut self, save: Option<bool>) {
+        let Some(action) = self.confirm.take() else { return };
+        match save {
+            Some(true) => {
+                if self.save() {
+                    self.perform(action);
+                }
+            }
+            Some(false) => self.perform(action),
+            None => {} // Abbrechen
+        }
+    }
+
+    fn run_file_cmd(&mut self, cmd: FileCmd) {
+        match cmd {
+            FileCmd::New => self.request(PendingAction::New),
+            FileCmd::Open => self.request(PendingAction::Open),
+            FileCmd::Save => {
+                self.save();
+            }
+            FileCmd::SaveAs(f) => {
+                self.save_as(f);
+            }
+            FileCmd::Exit => self.request(PendingAction::Exit),
+        }
+    }
+
+    fn handle_window(&mut self, ctx: &egui::Context) {
+        // Schließen-Knopf des Fensters abfangen
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            if self.is_modified() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.confirm = Some(PendingAction::Exit);
+            }
+        }
+        if self.allow_close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+
+        // Datei per Drag & Drop öffnen
+        let dropped = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()));
+        if let Some(p) = dropped {
+            self.request(PendingAction::OpenPath(p));
+        }
+
+        let title = format!("{} - Paint", self.file_name());
+        if title != self.last_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.last_title = title;
         }
     }
 
@@ -135,6 +312,25 @@ impl PaintApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        let file_cmd = ctx.input_mut(|i| {
+            use egui::{Key, KeyboardShortcut, Modifiers};
+            let c = |k| KeyboardShortcut::new(Modifiers::COMMAND, k);
+            if i.consume_shortcut(&c(Key::N)) {
+                Some(FileCmd::New)
+            } else if i.consume_shortcut(&c(Key::O)) {
+                Some(FileCmd::Open)
+            } else if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::NONE, Key::F12)) {
+                Some(FileCmd::SaveAs(None))
+            } else if i.consume_shortcut(&c(Key::S)) {
+                Some(FileCmd::Save)
+            } else {
+                None
+            }
+        });
+        if file_cmd.is_some() {
+            self.pending_cmd = file_cmd;
+        }
+
         let (zin, zout, zoom_delta) = ctx.input(|i| {
             let cmd = i.modifiers.command;
             (
@@ -359,6 +555,12 @@ impl eframe::App for PaintApp {
             .frame(egui::Frame::default().fill(WORKSPACE_BG))
             .show(ctx, |ui| self.canvas_view(ui));
         ui::palette::edit_colors_window(ctx, &mut self.colors, &mut self.palette);
+        ui::dialogs::show(self, ctx);
+
+        if let Some(cmd) = self.pending_cmd.take() {
+            self.run_file_cmd(cmd);
+        }
+        self.handle_window(ctx);
 
         // Änderungen aus diesem Frame sofort hochladen (nur Dirty Rect)
         self.sync_texture(ctx);

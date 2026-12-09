@@ -2,7 +2,8 @@
 
 use eframe::egui::{self, Color32, RichText};
 
-use crate::app::{PaintApp, RibbonTab};
+use crate::app::{FileCmd, PaintApp, RibbonTab};
+use crate::io;
 use crate::tools::ToolKind;
 use crate::ui::palette;
 
@@ -16,7 +17,7 @@ pub fn show(app: &mut PaintApp, ctx: &egui::Context) {
             // Tab-Leiste
             ui.horizontal(|ui| {
                 let file = egui::Button::new(RichText::new("  File  ").color(Color32::WHITE)).fill(FILE_BLUE);
-                ui.add(file).on_hover_text("Kommt in Meilenstein 3");
+                egui::menu::menu_custom_button(ui, file, |ui| file_menu(app, ui));
                 ui.selectable_value(&mut app.ribbon_tab, RibbonTab::Home, "Home");
                 ui.selectable_value(&mut app.ribbon_tab, RibbonTab::View, "View");
             });
@@ -30,6 +31,29 @@ pub fn show(app: &mut PaintApp, ctx: &egui::Context) {
                 }
             });
         });
+}
+
+fn file_menu(app: &mut PaintApp, ui: &mut egui::Ui) {
+    ui.set_min_width(190.0);
+    let mut item = |ui: &mut egui::Ui, text: &str, shortcut: &str, cmd: FileCmd| {
+        if ui.add(egui::Button::new(text).shortcut_text(shortcut)).clicked() {
+            app.pending_cmd = Some(cmd);
+            ui.close_menu();
+        }
+    };
+    item(ui, "New", "Ctrl+N", FileCmd::New);
+    item(ui, "Open…", "Ctrl+O", FileCmd::Open);
+    item(ui, "Save", "Ctrl+S", FileCmd::Save);
+    ui.menu_button("Save as", |ui| {
+        ui.set_min_width(160.0);
+        for (i, (name, _)) in io::SAVE_FORMATS.iter().enumerate() {
+            item(ui, name, "", FileCmd::SaveAs(Some(i)));
+        }
+        ui.separator();
+        item(ui, "Other formats…", "F12", FileCmd::SaveAs(None));
+    });
+    ui.separator();
+    item(ui, "Exit", "", FileCmd::Exit);
 }
 
 /// Eine Ribbon-Gruppe: Inhalt oben, grauer Titel unten, Trennlinie rechts.
