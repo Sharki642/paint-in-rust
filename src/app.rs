@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::canvas::{Canvas, Dirty, WHITE};
+use crate::history::History;
 use crate::io;
 use crate::tools::{self, Btn, CanvasView, Colors, OverlayCtx, Pos, Tool, ToolCtx, ToolKind, ToolSettings};
 use crate::ui;
@@ -27,7 +28,7 @@ pub enum RibbonTab {
     View,
 }
 
-/// Befehle aus dem File-Menü / Tastenkürzeln. Werden erst am Frame-Ende ausgeführt,
+/// Befehle aus Menü, Schnellzugriff und Tastenkürzeln. Werden erst am Frame-Ende ausgeführt,
 /// weil die Datei-Dialoge blockieren.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileCmd {
@@ -37,6 +38,8 @@ pub enum FileCmd {
     /// Index in `io::SAVE_FORMATS`, None = alle Formate anbieten
     SaveAs(Option<usize>),
     Exit,
+    Undo,
+    Redo,
 }
 
 /// Aktion, die auf die Antwort von „Änderungen speichern?“ wartet.
@@ -58,6 +61,7 @@ enum Handle {
 
 pub struct PaintApp {
     pub canvas: Canvas,
+    pub history: History,
     texture: Option<egui::TextureHandle>,
 
     pub zoom: f32,
@@ -101,8 +105,11 @@ impl PaintApp {
         // Strg+/Strg− zoomen die Leinwand, nicht die ganze Oberfläche.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
 
+        let mut canvas = Canvas::new(512, 342, WHITE);
+        let history = History::new(&mut canvas);
         let mut app = Self {
-            canvas: Canvas::new(512, 342, WHITE),
+            canvas,
+            history,
             texture: None,
             zoom: 1.0,
             cursor_pos: None,
@@ -148,6 +155,7 @@ impl PaintApp {
 
     fn set_document(&mut self, canvas: Canvas, path: Option<PathBuf>) {
         self.canvas = canvas;
+        self.history.reset(&mut self.canvas);
         self.saved_revision = self.canvas.revision();
         self.path = path;
         self.active_btn = None;
@@ -239,6 +247,8 @@ impl PaintApp {
                 self.save_as(f);
             }
             FileCmd::Exit => self.request(PendingAction::Exit),
+            FileCmd::Undo => self.undo(),
+            FileCmd::Redo => self.redo(),
         }
     }
 
@@ -268,6 +278,26 @@ impl PaintApp {
     }
 
     // ---------- Werkzeuge ----------
+
+    // ---------- Undo/Redo ----------
+
+    pub fn undo(&mut self) {
+        self.cancel_action();
+        self.history.undo(&mut self.canvas);
+    }
+
+    pub fn redo(&mut self) {
+        self.cancel_action();
+        self.history.redo(&mut self.canvas);
+    }
+
+    /// Bricht einen laufenden Strich ab und verwirft seine Pixel (Rechtsklick/Esc beim Malen).
+    fn cancel_action(&mut self) {
+        if self.active_btn.take().is_some() {
+            self.tool = tools::make_tool(self.tool_kind);
+        }
+        self.history.revert_uncommitted(&mut self.canvas);
+    }
 
     pub fn select_tool(&mut self, kind: ToolKind) {
         if kind == self.tool_kind {
@@ -315,7 +345,12 @@ impl PaintApp {
         let file_cmd = ctx.input_mut(|i| {
             use egui::{Key, KeyboardShortcut, Modifiers};
             let c = |k| KeyboardShortcut::new(Modifiers::COMMAND, k);
-            if i.consume_shortcut(&c(Key::N)) {
+            let cs = |k| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, k);
+            if i.consume_shortcut(&cs(Key::Z)) || i.consume_shortcut(&c(Key::Y)) {
+                Some(FileCmd::Redo)
+            } else if i.consume_shortcut(&c(Key::Z)) {
+                Some(FileCmd::Undo)
+            } else if i.consume_shortcut(&c(Key::N)) {
                 Some(FileCmd::New)
             } else if i.consume_shortcut(&c(Key::O)) {
                 Some(FileCmd::Open)
@@ -478,6 +513,7 @@ impl PaintApp {
             if hr.drag_stopped() {
                 if let Some((w, h)) = self.resize_preview.take() {
                     self.canvas.resize_canvas(w, h, WHITE);
+                    self.history.commit(&mut self.canvas);
                 }
             }
         }
@@ -528,7 +564,16 @@ impl PaintApp {
                     Btn::Secondary => s_down,
                 };
                 let pos = latest.map(&to_img).unwrap_or(self.last_tool_pos);
-                if down {
+                let (other_pressed, esc) = ui.input(|i| {
+                    let other = match btn {
+                        Btn::Primary => i.pointer.secondary_pressed(),
+                        Btn::Secondary => i.pointer.primary_pressed(),
+                    };
+                    (other, i.key_pressed(egui::Key::Escape))
+                });
+                if other_pressed || esc {
+                    self.cancel_action();
+                } else if down {
                     if pos != self.last_tool_pos {
                         self.last_tool_pos = pos;
                         self.run_tool(|t, c| t.on_drag(c, pos));
@@ -536,6 +581,7 @@ impl PaintApp {
                 } else {
                     self.active_btn = None;
                     self.run_tool(|t, c| t.on_release(c, pos));
+                    self.history.commit(&mut self.canvas);
                 }
             }
         }

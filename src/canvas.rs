@@ -39,6 +39,8 @@ pub struct Canvas {
     dirty: Dirty,
     /// Wird bei jeder Pixeländerung erhöht – damit erkennt die App „ungespeichert“.
     revision: u64,
+    /// Geänderter Bereich seit dem letzten Undo-Commit (unabhängig vom Textur-Dirty-Rect).
+    change: Option<IRect>,
 }
 
 #[allow(dead_code)] // Teile davon werden erst in späteren Meilensteinen benutzt
@@ -52,13 +54,14 @@ impl Canvas {
             pixels: fill.repeat((width * height) as usize),
             dirty: Dirty::Full,
             revision: 0,
+            change: None,
         }
     }
 
     /// Erzeugt eine Leinwand aus vorhandenen RGBA-Daten (z. B. geladenes Bild).
     pub fn from_rgba(width: u32, height: u32, pixels: Vec<u8>) -> Self {
         assert_eq!(pixels.len(), (width * height * 4) as usize);
-        Self { width, height, pixels, dirty: Dirty::Full, revision: 0 }
+        Self { width, height, pixels, dirty: Dirty::Full, revision: 0, change: None }
     }
 
     pub fn revision(&self) -> u64 {
@@ -200,8 +203,13 @@ impl Canvas {
         self.mark_all_dirty();
     }
 
+    fn full_rect(&self) -> IRect {
+        IRect { x: 0, y: 0, w: self.width, h: self.height }
+    }
+
     pub fn mark_dirty(&mut self, r: IRect) {
         self.revision += 1;
+        self.change = Some(self.change.map_or(r, |c| c.union(r)));
         self.dirty = match self.dirty {
             Dirty::None => Dirty::Rect(r),
             Dirty::Full => Dirty::Full,
@@ -211,7 +219,32 @@ impl Canvas {
 
     pub fn mark_all_dirty(&mut self) {
         self.revision += 1;
+        self.change = Some(self.full_rect());
         self.dirty = Dirty::Full;
+    }
+
+    /// Liefert und löscht den seit dem letzten Aufruf geänderten Bereich (für Undo).
+    pub fn take_change(&mut self) -> Option<IRect> {
+        self.change.take()
+    }
+
+    /// Schreibt einen zusammenhängenden RGBA-Puffer (Größe r.w × r.h) zurück.
+    pub fn write_region(&mut self, r: IRect, bytes: &[u8]) {
+        let row = (r.w * 4) as usize;
+        for (k, y) in (r.y..r.y + r.h).enumerate() {
+            let i = self.idx(r.x, y);
+            self.pixels[i..i + row].copy_from_slice(&bytes[k * row..(k + 1) * row]);
+        }
+        self.mark_dirty(r);
+    }
+
+    /// Ersetzt Größe und Inhalt komplett, behält aber den Änderungszähler bei.
+    pub fn replace_contents(&mut self, width: u32, height: u32, pixels: Vec<u8>) {
+        assert_eq!(pixels.len(), (width * height * 4) as usize);
+        self.width = width;
+        self.height = height;
+        self.pixels = pixels;
+        self.mark_all_dirty();
     }
 
     pub fn take_dirty(&mut self) -> Dirty {

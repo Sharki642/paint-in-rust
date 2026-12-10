@@ -20,6 +20,18 @@ pub fn show(app: &mut PaintApp, ctx: &egui::Context) {
                 egui::menu::menu_custom_button(ui, file, |ui| file_menu(app, ui));
                 ui.selectable_value(&mut app.ribbon_tab, RibbonTab::Home, "Home");
                 ui.selectable_value(&mut app.ribbon_tab, RibbonTab::View, "View");
+
+                // Schnellzugriff: Undo / Redo
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let redo = ui.add_enabled(app.history.can_redo(), egui::Button::new("Redo").small());
+                    if redo.on_hover_text("Redo (Ctrl+Y)").clicked() {
+                        app.pending_cmd = Some(FileCmd::Redo);
+                    }
+                    let undo = ui.add_enabled(app.history.can_undo(), egui::Button::new("Undo").small());
+                    if undo.on_hover_text("Undo (Ctrl+Z)").clicked() {
+                        app.pending_cmd = Some(FileCmd::Undo);
+                    }
+                });
             });
             ui.separator();
 

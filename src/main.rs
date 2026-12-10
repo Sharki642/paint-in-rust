@@ -1,5 +1,6 @@
 mod app;
 mod canvas;
+mod history;
 mod io;
 mod raster;
 mod tools;
