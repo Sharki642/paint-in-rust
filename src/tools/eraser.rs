@@ -56,7 +56,7 @@ impl Tool for Eraser {
         painter.rect(r, 0.0, Color32::from_rgb(cr, cg, cb), Stroke::new(1.0_f32, Color32::BLACK), StrokeKind::Outside);
     }
 
-    fn cursor(&self) -> CursorIcon {
+    fn cursor(&self, _hover: Option<Pos>, _zoom: f32) -> CursorIcon {
         CursorIcon::None
     }
 }

@@ -7,7 +7,7 @@ use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, Vec2};
 use crate::canvas::{Canvas, Dirty, WHITE};
 use crate::history::History;
 use crate::io;
-use crate::tools::{self, Btn, CanvasView, Colors, OverlayCtx, Pos, Tool, ToolCtx, ToolKind, ToolSettings};
+use crate::tools::{self, Btn, CanvasView, Colors, OverlayCtx, Pos, ShapeKind, Tool, ToolCtx, ToolKind, ToolSettings};
 use crate::ui;
 use crate::ui::palette::PaletteUi;
 
@@ -79,6 +79,12 @@ pub struct PaintApp {
     /// Maustaste, mit der gerade auf der Leinwand gezeichnet wird.
     active_btn: Option<Btn>,
     last_tool_pos: Pos,
+    shift: bool,
+    double_click: bool,
+    /// Fläche der Leinwand inkl. Rand (für Klicks neben eine schwebende Form)
+    last_area: Rect,
+    /// Größe der aktuellen Form/Auswahl für die Statusleiste
+    pub selection_size: Option<(u32, u32)>,
 
     // Datei
     pub path: Option<PathBuf>,
@@ -120,9 +126,13 @@ impl PaintApp {
             settings: ToolSettings::default(),
             tool_kind: ToolKind::Pencil,
             prev_tool: ToolKind::Pencil,
-            tool: tools::make_tool(ToolKind::Pencil),
+            tool: tools::make_tool(ToolKind::Pencil, &ToolSettings::default()),
             active_btn: None,
             last_tool_pos: Pos { x: 0, y: 0 },
+            shift: false,
+            double_click: false,
+            last_area: Rect::NOTHING,
+            selection_size: None,
             resize_preview: None,
             drawn_zoom: 1.0,
             last_offset: Vec2::ZERO,
@@ -160,7 +170,7 @@ impl PaintApp {
         self.path = path;
         self.active_btn = None;
         self.resize_preview = None;
-        self.tool = tools::make_tool(self.tool_kind);
+        self.tool = tools::make_tool(self.tool_kind, &self.settings);
         self.set_zoom(1.0);
     }
 
@@ -237,6 +247,10 @@ impl PaintApp {
     }
 
     fn run_file_cmd(&mut self, cmd: FileCmd) {
+        if !matches!(cmd, FileCmd::Undo | FileCmd::Redo) {
+            // schwebende Form zuerst fixieren, damit sie mitgespeichert wird
+            self.finish_tool();
+        }
         match cmd {
             FileCmd::New => self.request(PendingAction::New),
             FileCmd::Open => self.request(PendingAction::Open),
@@ -255,6 +269,7 @@ impl PaintApp {
     fn handle_window(&mut self, ctx: &egui::Context) {
         // Schließen-Knopf des Fensters abfangen
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            self.finish_tool();
             if self.is_modified() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.confirm = Some(PendingAction::Exit);
@@ -267,6 +282,7 @@ impl PaintApp {
         // Datei per Drag & Drop öffnen
         let dropped = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()));
         if let Some(p) = dropped {
+            self.finish_tool();
             self.request(PendingAction::OpenPath(p));
         }
 
@@ -291,23 +307,44 @@ impl PaintApp {
         self.history.redo(&mut self.canvas);
     }
 
-    /// Bricht einen laufenden Strich ab und verwirft seine Pixel (Rechtsklick/Esc beim Malen).
+    /// Bricht einen laufenden Strich / eine schwebende Form ab und verwirft deren Pixel.
     fn cancel_action(&mut self) {
-        if self.active_btn.take().is_some() {
-            self.tool = tools::make_tool(self.tool_kind);
+        if self.active_btn.take().is_some() || self.tool.is_busy() {
+            self.tool = tools::make_tool(self.tool_kind, &self.settings);
         }
         self.history.revert_uncommitted(&mut self.canvas);
+    }
+
+    /// Schwebende Form / offenes Polygon fixieren und als Undo-Schritt speichern.
+    pub fn finish_tool(&mut self) {
+        if self.tool.is_busy() {
+            self.active_btn = None;
+            self.run_tool(|t, c| t.finish(c));
+        }
+        self.history.commit(&mut self.canvas);
     }
 
     pub fn select_tool(&mut self, kind: ToolKind) {
         if kind == self.tool_kind {
             return;
         }
+        self.finish_tool();
         if kind == ToolKind::Picker {
             self.prev_tool = self.tool_kind;
         }
         self.tool_kind = kind;
-        self.tool = tools::make_tool(kind);
+        self.tool = tools::make_tool(kind, &self.settings);
+        self.active_btn = None;
+    }
+
+    pub fn select_shape(&mut self, shape: ShapeKind) {
+        if self.tool_kind == ToolKind::Shape && self.settings.shape == shape {
+            return;
+        }
+        self.finish_tool();
+        self.settings.shape = shape;
+        self.tool_kind = ToolKind::Shape;
+        self.tool = tools::make_tool(ToolKind::Shape, &self.settings);
         self.active_btn = None;
     }
 
@@ -315,8 +352,12 @@ impl PaintApp {
     fn run_tool(&mut self, f: impl FnOnce(&mut dyn Tool, &mut ToolCtx)) {
         let mut ctx = ToolCtx {
             canvas: &mut self.canvas,
+            history: &mut self.history,
             colors: &mut self.colors,
             settings: &self.settings,
+            zoom: self.zoom,
+            shift: self.shift,
+            double_click: self.double_click,
             back_to_previous_tool: false,
         };
         f(self.tool.as_mut(), &mut ctx);
@@ -364,6 +405,18 @@ impl PaintApp {
         });
         if file_cmd.is_some() {
             self.pending_cmd = file_cmd;
+        }
+
+        // Schwebende Form: Enter/Esc fixieren, Entf verwirft
+        if self.tool.is_busy() && self.active_btn.is_none() {
+            let (enter, esc, del) = ctx.input(|i| {
+                (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Delete))
+            });
+            if enter || esc {
+                self.finish_tool();
+            } else if del {
+                self.cancel_action();
+            }
         }
 
         let (zin, zout, zoom_delta) = ctx.input(|i| {
@@ -431,6 +484,20 @@ impl PaintApp {
         let out = area.show(ui, |ui| self.canvas_contents(ui));
         self.last_offset = out.state.offset;
         self.last_viewport = out.inner_rect;
+
+        // Klick in die leere Arbeitsfläche fixiert eine schwebende Form
+        if self.tool.is_busy() && self.active_btn.is_none() {
+            let click = ui.input(|i| {
+                (i.pointer.primary_pressed() || i.pointer.secondary_pressed())
+                    .then(|| i.pointer.latest_pos())
+                    .flatten()
+            });
+            if let Some(p) = click {
+                if self.last_viewport.contains(p) && !self.last_area.contains(p) {
+                    self.finish_tool();
+                }
+            }
+        }
     }
 
     fn canvas_contents(&mut self, ui: &mut egui::Ui) {
@@ -454,21 +521,27 @@ impl PaintApp {
             painter.image(tex.id(), canvas_rect, uv, Color32::WHITE);
         }
 
-        // Leinwand-Interaktion
-        let resp = ui.interact(canvas_rect, ui.id().with("canvas"), Sense::click_and_drag());
+        // Leinwand-Interaktion. Die Fläche umfasst auch den Rand um die Leinwand,
+        // damit Anfasser schwebender Formen am Bildrand greifbar bleiben.
+        self.last_area = area;
+        let resp = ui.interact(area, ui.id().with("canvas"), Sense::click_and_drag());
         let to_img = |p: Pos2| {
             let v = (p - canvas_rect.min) / zoom;
             Pos { x: v.x.floor() as i32, y: v.y.floor() as i32 }
         };
-        let hover = resp.hover_pos().map(to_img);
+        let hover_any = resp.hover_pos().map(to_img);
+        let in_canvas = resp.hover_pos().is_some_and(|p| canvas_rect.contains(p));
+        let hover = hover_any.filter(|_| in_canvas);
         self.cursor_pos = hover.map(|p| (p.x, p.y));
-        if resp.hovered() || self.active_btn.is_some() {
-            ui.ctx().set_cursor_icon(self.tool.cursor());
+        if (resp.hovered() && (in_canvas || self.tool.is_busy())) || self.active_btn.is_some() {
+            ui.ctx().set_cursor_icon(self.tool.cursor(hover_any, zoom));
         }
-        self.handle_tool_input(ui, &resp, to_img);
+        self.handle_tool_input(ui, &resp, in_canvas, to_img);
+        self.selection_size = self.tool.status_size();
 
-        // Tool-Overlay (z. B. Radierer-Quadrat), auf die Leinwand beschnitten
-        let overlay_painter = ui.painter_at(canvas_rect.intersect(ui.clip_rect()));
+        // Tool-Overlay (z. B. Radierer-Quadrat, Anfasser)
+        let overlay_clip = if self.tool.is_busy() { ui.clip_rect() } else { canvas_rect.intersect(ui.clip_rect()) };
+        let overlay_painter = ui.painter_at(overlay_clip);
         let ov = OverlayCtx {
             view: CanvasView { rect: canvas_rect, zoom },
             hover,
@@ -510,6 +583,9 @@ impl PaintApp {
                     });
                 }
             }
+            if hr.drag_started() {
+                self.finish_tool();
+            }
             if hr.drag_stopped() {
                 if let Some((w, h)) = self.resize_preview.take() {
                     self.canvas.resize_canvas(w, h, WHITE);
@@ -529,7 +605,7 @@ impl PaintApp {
 
 impl PaintApp {
     /// Übersetzt Maus-Ereignisse in on_press / on_drag / on_release.
-    fn handle_tool_input(&mut self, ui: &egui::Ui, resp: &egui::Response, to_img: impl Fn(Pos2) -> Pos) {
+    fn handle_tool_input(&mut self, ui: &egui::Ui, resp: &egui::Response, in_canvas: bool, to_img: impl Fn(Pos2) -> Pos) {
         let (latest, p_pressed, s_pressed, p_down, s_down) = ui.input(|i| {
             (
                 i.pointer.latest_pos(),
@@ -539,10 +615,15 @@ impl PaintApp {
                 i.pointer.secondary_down(),
             )
         });
+        ui.input(|i| {
+            self.shift = i.modifiers.shift;
+            self.double_click = i.pointer.button_double_clicked(egui::PointerButton::Primary);
+        });
 
         match self.active_btn {
             None => {
-                if !resp.hovered() || self.resize_preview.is_some() {
+                // Neben der Leinwand nur reagieren, wenn eine Form schwebt (Anfasser/Fixieren)
+                if !resp.hovered() || self.resize_preview.is_some() || !(in_canvas || self.tool.is_busy()) {
                     return;
                 }
                 let btn = if p_pressed {
@@ -581,7 +662,10 @@ impl PaintApp {
                 } else {
                     self.active_btn = None;
                     self.run_tool(|t, c| t.on_release(c, pos));
-                    self.history.commit(&mut self.canvas);
+                    // Schwebende Formen werden erst beim Fixieren festgeschrieben
+                    if !self.tool.is_busy() {
+                        self.history.commit(&mut self.canvas);
+                    }
                 }
             }
         }
@@ -594,6 +678,8 @@ impl eframe::App for PaintApp {
         self.sync_texture(ctx);
 
         ui::ribbon::show(self, ctx);
+        // Schwebende Form an geänderte Farbe/Stärke/Füllung anpassen
+        self.run_tool(|t, c| t.refresh(c));
         if self.show_statusbar {
             ui::statusbar::show(self, ctx);
         }

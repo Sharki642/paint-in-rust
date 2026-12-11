@@ -19,6 +19,12 @@ pub fn show(app: &mut PaintApp, ctx: &egui::Context) {
                 ui.add_sized([110.0, 18.0], egui::Label::new(pos).halign(Align::Min));
                 ui.separator();
 
+                // Größe der aktuellen Form / Auswahl
+                selection_icon(ui);
+                let sel = app.selection_size.map(|(w, h)| format!("{w} × {h}px")).unwrap_or_default();
+                ui.add_sized([110.0, 18.0], egui::Label::new(sel).halign(Align::Min));
+                ui.separator();
+
                 // Bildgröße (während des Ziehens die neue Größe)
                 size_icon(ui);
                 let (w, h) = app
@@ -79,4 +85,11 @@ fn size_icon(ui: &mut egui::Ui) {
     let p = ui.painter();
     p.rect_stroke(r, 0.0, Stroke::new(1.0_f32, ICON_COLOR), egui::StrokeKind::Inside);
     p.rect_filled(Rect::from_min_size(r.max - Vec2::splat(4.0), Vec2::splat(4.0)), 0.0, ICON_COLOR);
+}
+
+/// Gestricheltes Rechteck für die Auswahl-/Formgröße.
+fn selection_icon(ui: &mut egui::Ui) {
+    let r = icon_rect(ui).shrink(2.0);
+    let pts = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+    ui.painter().extend(egui::Shape::dashed_line(&pts, Stroke::new(1.0_f32, ICON_COLOR), 2.0, 2.0));
 }

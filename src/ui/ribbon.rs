@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, RichText};
 
 use crate::app::{FileCmd, PaintApp, RibbonTab};
 use crate::io;
-use crate::tools::ToolKind;
+use crate::tools::{shapes, ShapeKind, ToolKind};
 use crate::ui::palette;
 
 const RIBBON_HEIGHT: f32 = 78.0;
@@ -106,7 +106,8 @@ fn home_tab(app: &mut PaintApp, ui: &mut egui::Ui) {
     });
 
     placeholder(ui, "Brushes");
-    placeholder(ui, "Shapes");
+
+    group(ui, "Shapes", |ui| shapes_group(app, ui));
 
     group(ui, "Size", |ui| {
         let kind = app.tool_kind;
@@ -128,6 +129,53 @@ fn home_tab(app: &mut PaintApp, ui: &mut egui::Ui) {
     });
 
     group(ui, "Colors", |ui| palette::colors_group(ui, &mut app.colors, &mut app.palette));
+}
+
+fn shapes_group(app: &mut PaintApp, ui: &mut egui::Ui) {
+    // Galerie: 3 Zeilen à 8 Formen, Symbole selbst gezeichnet
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(1.0, 1.0);
+        for row in ShapeKind::ALL.chunks(8) {
+            ui.horizontal(|ui| {
+                for &k in row {
+                    let selected = app.tool_kind == ToolKind::Shape && app.settings.shape == k;
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
+                    let p = ui.painter();
+                    if selected {
+                        p.rect(rect, 0.0, Color32::from_rgb(201, 224, 247), egui::Stroke::new(1.0_f32, Color32::from_rgb(98, 162, 228)), egui::StrokeKind::Inside);
+                    } else if resp.hovered() {
+                        p.rect_filled(rect, 0.0, Color32::from_rgb(229, 241, 251));
+                    }
+                    shapes::paint_icon(p, k, rect, Color32::from_gray(40));
+                    if resp.on_hover_text(k.label()).clicked() {
+                        app.select_shape(k);
+                    }
+                }
+            });
+        }
+    });
+
+    // Outline / Fill
+    let enabled = app.tool_kind == ToolKind::Shape;
+    ui.vertical(|ui| {
+        ui.add_enabled_ui(enabled, |ui| {
+            let s = &mut app.settings;
+            egui::ComboBox::from_id_salt("outline")
+                .width(90.0)
+                .selected_text(if s.outline { "Outline: Solid" } else { "Outline: None" })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut s.outline, false, "No outline");
+                    ui.selectable_value(&mut s.outline, true, "Solid color");
+                });
+            egui::ComboBox::from_id_salt("fill")
+                .width(90.0)
+                .selected_text(if s.fill { "Fill: Solid" } else { "Fill: None" })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut s.fill, false, "No fill");
+                    ui.selectable_value(&mut s.fill, true, "Solid color");
+                });
+        });
+    });
 }
 
 fn tool_button(app: &mut PaintApp, ui: &mut egui::Ui, kind: ToolKind, text: &str) {
