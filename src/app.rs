@@ -9,7 +9,12 @@ use crate::history::History;
 use crate::io;
 use crate::tools::{self, Btn, CanvasView, Colors, OverlayCtx, Pos, ShapeKind, Tool, ToolCtx, ToolKind, ToolSettings};
 use crate::ui;
+use crate::raster::transform::Img;
+use crate::ui::dialogs::{PropsDlg, ResizeDlg};
 use crate::ui::palette::PaletteUi;
+
+mod image_ops;
+pub use image_ops::RotOp;
 
 pub const MIN_ZOOM: f32 = 0.125;
 pub const MAX_ZOOM: f32 = 8.0;
@@ -31,7 +36,7 @@ pub enum RibbonTab {
 /// Befehle aus Menü, Schnellzugriff und Tastenkürzeln. Werden erst am Frame-Ende ausgeführt,
 /// weil die Datei-Dialoge blockieren.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FileCmd {
+pub enum Cmd {
     New,
     Open,
     Save,
@@ -40,6 +45,19 @@ pub enum FileCmd {
     Exit,
     Undo,
     Redo,
+    Cut,
+    Copy,
+    Paste,
+    PasteFrom,
+    SelectAll,
+    InvertSelection,
+    DeleteSelection,
+    /// true = Freiform
+    SelectMode(bool),
+    Crop,
+    Rotate(RotOp),
+    ResizeDialog,
+    Properties,
 }
 
 /// Aktion, die auf die Antwort von „Änderungen speichern?“ wartet.
@@ -89,9 +107,18 @@ pub struct PaintApp {
     // Datei
     pub path: Option<PathBuf>,
     saved_revision: u64,
-    pub pending_cmd: Option<FileCmd>,
+    pub pending_cmd: Option<Cmd>,
     pub confirm: Option<PendingAction>,
     pub error: Option<String>,
+    pub resize_dlg: Option<ResizeDlg>,
+    pub props_dlg: Option<PropsDlg>,
+
+    // Zwischenablage (System + interne Kopie als Rückfall)
+    clipboard: Option<arboard::Clipboard>,
+    clip_internal: Option<Img>,
+    /// Strg+V-Erkennung, siehe `handle_shortcuts`
+    v_press_seen: bool,
+    paste_handled: bool,
     allow_close: bool,
     last_title: String,
 
@@ -143,6 +170,12 @@ impl PaintApp {
             pending_cmd: None,
             confirm: None,
             error: None,
+            resize_dlg: None,
+            props_dlg: None,
+            clipboard: None,
+            clip_internal: None,
+            v_press_seen: false,
+            paste_handled: false,
             allow_close: false,
             last_title: String::new(),
         };
@@ -246,23 +279,37 @@ impl PaintApp {
         }
     }
 
-    fn run_file_cmd(&mut self, cmd: FileCmd) {
-        if !matches!(cmd, FileCmd::Undo | FileCmd::Redo) {
+    fn run_cmd(&mut self, cmd: Cmd) {
+        if matches!(cmd, Cmd::New | Cmd::Open | Cmd::Save | Cmd::SaveAs(_) | Cmd::Exit) {
             // schwebende Form zuerst fixieren, damit sie mitgespeichert wird
             self.finish_tool();
         }
         match cmd {
-            FileCmd::New => self.request(PendingAction::New),
-            FileCmd::Open => self.request(PendingAction::Open),
-            FileCmd::Save => {
+            Cmd::New => self.request(PendingAction::New),
+            Cmd::Open => self.request(PendingAction::Open),
+            Cmd::Save => {
                 self.save();
             }
-            FileCmd::SaveAs(f) => {
+            Cmd::SaveAs(f) => {
                 self.save_as(f);
             }
-            FileCmd::Exit => self.request(PendingAction::Exit),
-            FileCmd::Undo => self.undo(),
-            FileCmd::Redo => self.redo(),
+            Cmd::Exit => self.request(PendingAction::Exit),
+            Cmd::Undo => self.undo(),
+            Cmd::Redo => self.redo(),
+            Cmd::Cut => self.cut(),
+            Cmd::Copy => {
+                self.copy();
+            }
+            Cmd::Paste => self.paste(),
+            Cmd::PasteFrom => self.paste_from(),
+            Cmd::SelectAll => self.select_all(),
+            Cmd::InvertSelection => self.invert_selection(),
+            Cmd::DeleteSelection => self.delete_selection(),
+            Cmd::SelectMode(free) => self.set_select_mode(free),
+            Cmd::Crop => self.crop(),
+            Cmd::Rotate(op) => self.rotate(op),
+            Cmd::ResizeDialog => self.open_resize_dialog(),
+            Cmd::Properties => self.open_properties(),
         }
     }
 
@@ -388,17 +435,17 @@ impl PaintApp {
             let c = |k| KeyboardShortcut::new(Modifiers::COMMAND, k);
             let cs = |k| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, k);
             if i.consume_shortcut(&cs(Key::Z)) || i.consume_shortcut(&c(Key::Y)) {
-                Some(FileCmd::Redo)
+                Some(Cmd::Redo)
             } else if i.consume_shortcut(&c(Key::Z)) {
-                Some(FileCmd::Undo)
+                Some(Cmd::Undo)
             } else if i.consume_shortcut(&c(Key::N)) {
-                Some(FileCmd::New)
+                Some(Cmd::New)
             } else if i.consume_shortcut(&c(Key::O)) {
-                Some(FileCmd::Open)
+                Some(Cmd::Open)
             } else if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::NONE, Key::F12)) {
-                Some(FileCmd::SaveAs(None))
+                Some(Cmd::SaveAs(None))
             } else if i.consume_shortcut(&c(Key::S)) {
-                Some(FileCmd::Save)
+                Some(Cmd::Save)
             } else {
                 None
             }
@@ -407,15 +454,12 @@ impl PaintApp {
             self.pending_cmd = file_cmd;
         }
 
-        // Schwebende Form: Enter/Esc fixieren, Entf verwirft
+        self.handle_edit_shortcuts(ctx);
+
+        // Schwebende Form/Auswahl: Enter/Esc fixieren
         if self.tool.is_busy() && self.active_btn.is_none() {
-            let (enter, esc, del) = ctx.input(|i| {
-                (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Delete))
-            });
-            if enter || esc {
+            if ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)) {
                 self.finish_tool();
-            } else if del {
-                self.cancel_action();
             }
         }
 
@@ -435,6 +479,83 @@ impl PaintApp {
         }
         if zoom_delta != 1.0 {
             self.set_zoom(self.zoom * zoom_delta);
+        }
+    }
+
+    pub fn modal_open(&self) -> bool {
+        self.confirm.is_some() || self.error.is_some() || self.resize_dlg.is_some() || self.props_dlg.is_some()
+    }
+
+    /// Ausschneiden/Kopieren/Einfügen, Strg+A usw.
+    fn handle_edit_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.modal_open() {
+            return;
+        }
+        // egui macht aus Strg+C/X eigene Events. Strg+V liefert nur dann ein Event,
+        // wenn TEXT in der Zwischenablage liegt – bei einem Bild verschwindet der
+        // Tastendruck ganz. Wir erkennen das daran, dass das Loslassen von V ankommt,
+        // das Drücken aber nicht.
+        let (copy, cut, paste_ev, v_down, v_up) = ctx.input(|i| {
+            let (mut copy, mut cut, mut paste, mut down, mut up) = (false, false, false, false, false);
+            for e in &i.events {
+                match e {
+                    egui::Event::Copy => copy = true,
+                    egui::Event::Cut => cut = true,
+                    egui::Event::Paste(_) => paste = true,
+                    egui::Event::Key { key: egui::Key::V, pressed, .. } => {
+                        if *pressed {
+                            down = true
+                        } else {
+                            up = true
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            (copy, cut, paste, down, up)
+        });
+        let mut paste = paste_ev;
+        if paste_ev {
+            self.paste_handled = true;
+        }
+        if v_down {
+            self.v_press_seen = true;
+        }
+        if v_up {
+            if !self.v_press_seen && !self.paste_handled {
+                paste = true;
+            }
+            self.v_press_seen = false;
+            self.paste_handled = false;
+        }
+
+        let cmd = ctx.input_mut(|i| {
+            use egui::{Key, KeyboardShortcut, Modifiers};
+            let c = |k| KeyboardShortcut::new(Modifiers::COMMAND, k);
+            if i.consume_shortcut(&c(Key::A)) {
+                Some(Cmd::SelectAll)
+            } else if i.consume_shortcut(&c(Key::W)) {
+                Some(Cmd::ResizeDialog)
+            } else if i.consume_shortcut(&c(Key::E)) {
+                Some(Cmd::Properties)
+            } else if i.key_pressed(Key::Delete) {
+                Some(Cmd::DeleteSelection)
+            } else {
+                None
+            }
+        });
+        // Strg+Shift+X kommt ebenfalls als Cut-Event an → Zuschneiden
+        let cmd = if cut {
+            Some(if ctx.input(|i| i.modifiers.shift) { Cmd::Crop } else { Cmd::Cut })
+        } else if copy {
+            Some(Cmd::Copy)
+        } else if paste {
+            Some(Cmd::Paste)
+        } else {
+            cmd
+        };
+        if cmd.is_some() {
+            self.pending_cmd = cmd;
         }
     }
 
@@ -690,7 +811,7 @@ impl eframe::App for PaintApp {
         ui::dialogs::show(self, ctx);
 
         if let Some(cmd) = self.pending_cmd.take() {
-            self.run_file_cmd(cmd);
+            self.run_cmd(cmd);
         }
         self.handle_window(ctx);
 

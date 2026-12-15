@@ -1,10 +1,146 @@
-//! Modale Dialoge: „Änderungen speichern?“ und Fehlermeldungen.
+//! Modale Dialoge: „Änderungen speichern?“, Fehlermeldungen, Resize/Skew, Properties.
 
 use eframe::egui::{self, RichText};
 
 use crate::app::PaintApp;
 
+/// Zustand des „Resize and Skew“-Dialogs.
+pub struct ResizeDlg {
+    base: (u32, u32),
+    percent: bool,
+    h: f32,
+    v: f32,
+    keep_aspect: bool,
+    skew_h: f32,
+    skew_v: f32,
+}
+
+impl ResizeDlg {
+    pub fn new(base: (u32, u32)) -> Self {
+        Self { base, percent: true, h: 100.0, v: 100.0, keep_aspect: true, skew_h: 0.0, skew_v: 0.0 }
+    }
+
+    fn target(&self) -> (u32, u32) {
+        if self.percent {
+            (
+                (self.base.0 as f32 * self.h / 100.0).round().max(1.0) as u32,
+                (self.base.1 as f32 * self.v / 100.0).round().max(1.0) as u32,
+            )
+        } else {
+            (self.h.round().max(1.0) as u32, self.v.round().max(1.0) as u32)
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Resize").strong());
+        ui.horizontal(|ui| {
+            ui.label("By:");
+            let (w, h) = self.target();
+            if ui.radio(self.percent, "Percentage").clicked() && !self.percent {
+                self.percent = true;
+                self.h = w as f32 / self.base.0 as f32 * 100.0;
+                self.v = h as f32 / self.base.1 as f32 * 100.0;
+            }
+            if ui.radio(!self.percent, "Pixels").clicked() && self.percent {
+                self.percent = false;
+                self.h = w as f32;
+                self.v = h as f32;
+            }
+        });
+        let max = if self.percent { 500.0 } else { 10000.0 };
+        let ratio = self.base.1 as f32 / self.base.0 as f32;
+        egui::Grid::new("resize_grid").num_columns(2).show(ui, |ui| {
+            ui.label("Horizontal:");
+            if ui.add(egui::DragValue::new(&mut self.h).range(1.0..=max).speed(1.0)).changed() && self.keep_aspect {
+                self.v = if self.percent { self.h } else { (self.h * ratio).round() };
+            }
+            ui.end_row();
+            ui.label("Vertical:");
+            if ui.add(egui::DragValue::new(&mut self.v).range(1.0..=max).speed(1.0)).changed() && self.keep_aspect {
+                self.h = if self.percent { self.v } else { (self.v / ratio).round() };
+            }
+            ui.end_row();
+        });
+        ui.checkbox(&mut self.keep_aspect, "Maintain aspect ratio");
+        ui.add_space(8.0);
+        ui.label(RichText::new("Skew (Degrees)").strong());
+        egui::Grid::new("skew_grid").num_columns(2).show(ui, |ui| {
+            ui.label("Horizontal:");
+            ui.add(egui::DragValue::new(&mut self.skew_h).range(-89.0..=89.0).speed(1.0));
+            ui.end_row();
+            ui.label("Vertical:");
+            ui.add(egui::DragValue::new(&mut self.skew_v).range(-89.0..=89.0).speed(1.0));
+            ui.end_row();
+        });
+    }
+}
+
+/// Zustand des „Image Properties“-Dialogs.
+pub struct PropsDlg {
+    pub w: u32,
+    pub h: u32,
+}
+
+/// OK/Cancel-Zeile. Some(true) = OK, Some(false) = Abbrechen.
+fn ok_cancel(ui: &mut egui::Ui) -> Option<bool> {
+    ui.add_space(10.0);
+    let mut r = None;
+    ui.horizontal(|ui| {
+        if ui.button("OK").clicked() {
+            r = Some(true);
+        }
+        if ui.button("Cancel").clicked() {
+            r = Some(false);
+        }
+    });
+    r
+}
+
 pub fn show(app: &mut PaintApp, ctx: &egui::Context) {
+    if let Some(dlg) = &mut app.resize_dlg {
+        let m = egui::Modal::new(egui::Id::new("resize_dlg")).show(ctx, |ui| {
+            ui.set_width(280.0);
+            ui.heading("Resize and Skew");
+            ui.add_space(6.0);
+            dlg.ui(ui);
+            ok_cancel(ui)
+        });
+        let answer = m.inner.or(m.should_close().then_some(false));
+        if let Some(ok) = answer {
+            let (w, h) = dlg.target();
+            let (sh, sv) = (dlg.skew_h, dlg.skew_v);
+            app.resize_dlg = None;
+            if ok {
+                app.apply_resize(w, h, sh, sv);
+            }
+        }
+    }
+
+    if let Some(dlg) = &mut app.props_dlg {
+        let m = egui::Modal::new(egui::Id::new("props_dlg")).show(ctx, |ui| {
+            ui.set_width(260.0);
+            ui.heading("Image Properties");
+            ui.add_space(6.0);
+            egui::Grid::new("props_grid").num_columns(2).show(ui, |ui| {
+                ui.label("Width (px):");
+                ui.add(egui::DragValue::new(&mut dlg.w).range(1..=10000));
+                ui.end_row();
+                ui.label("Height (px):");
+                ui.add(egui::DragValue::new(&mut dlg.h).range(1..=10000));
+                ui.end_row();
+            });
+            ok_cancel(ui)
+        });
+        let answer = m.inner.or(m.should_close().then_some(false));
+        if let Some(ok) = answer {
+            let (w, h) = (dlg.w, dlg.h);
+            app.props_dlg = None;
+            if ok {
+                app.apply_properties(w, h);
+            }
+        }
+    }
+
     if app.confirm.is_some() {
         let name = app.file_name();
         let mut answer: Option<Option<bool>> = None;

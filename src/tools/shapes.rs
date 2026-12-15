@@ -381,11 +381,14 @@ impl BoxShape {
         vec![(l, t), (mx, t), (r, t), (r, my), (r, b), (mx, b), (l, b), (l, my)]
     }
 
+    /// Kleine Formen/Auswahlen: Radius begrenzen, damit man sie noch verschieben kann.
     fn hit_handle(&self, p: Pos, radius: f32) -> Option<usize> {
+        let (x0, y0, x1, y1) = norm(self.a, self.b);
+        let radius = if self.kind == ShapeKind::Line { radius } else { radius.min(((x1 - x0 + 1).min(y1 - y0 + 1) as f32 / 4.0).max(1.0)) };
         let (px, py) = (p.x as f32 + 0.5, p.y as f32 + 0.5);
         self.handles()
             .iter()
-            .position(|&(hx, hy)| (hx - px).abs() <= radius + 0.5 && (hy - py).abs() <= radius + 0.5)
+            .position(|&(hx, hy)| (hx - px).abs() <= radius && (hy - py).abs() <= radius)
     }
 
     fn inside(&self, p: Pos) -> bool {

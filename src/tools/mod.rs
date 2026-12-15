@@ -12,6 +12,7 @@ mod fill;
 mod pencil;
 mod picker;
 mod polygon;
+pub mod select;
 pub mod shapes;
 
 pub use shapes::ShapeKind;
@@ -36,6 +37,8 @@ pub enum ToolKind {
     Picker,
     /// Welche Form, steht in `ToolSettings::shape`.
     Shape,
+    /// Rechteck oder Freiform, steht in `ToolSettings::select_freeform`.
+    Select,
 }
 
 impl ToolKind {
@@ -46,6 +49,7 @@ impl ToolKind {
             ToolKind::Eraser => "Eraser",
             ToolKind::Picker => "Color picker",
             ToolKind::Shape => "Shapes",
+            ToolKind::Select => "Select",
         }
     }
 
@@ -55,7 +59,7 @@ impl ToolKind {
             ToolKind::Pencil => &[1, 2, 3, 4],
             ToolKind::Eraser => &[4, 6, 8, 10],
             ToolKind::Shape => &[1, 3, 5, 8],
-            ToolKind::Fill | ToolKind::Picker => &[],
+            ToolKind::Fill | ToolKind::Picker | ToolKind::Select => &[],
         }
     }
 }
@@ -98,11 +102,13 @@ pub struct ToolSettings {
     pub shape: ShapeKind,
     pub outline: bool,
     pub fill: bool,
+    pub select_freeform: bool,
+    pub transparent_selection: bool,
 }
 
 impl Default for ToolSettings {
     fn default() -> Self {
-        Self { pencil_size: 1, eraser_size: 8, shape_size: 1, shape: ShapeKind::Rect, outline: true, fill: false }
+        Self { pencil_size: 1, eraser_size: 8, shape_size: 1, shape: ShapeKind::Rect, outline: true, fill: false, select_freeform: false, transparent_selection: false }
     }
 }
 
@@ -202,6 +208,11 @@ pub trait Tool {
     fn cursor(&self, _hover: Option<Pos>, _zoom: f32) -> CursorIcon {
         CursorIcon::Crosshair
     }
+
+    /// Zugriff auf das Auswahl-Tool (Zwischenablage, Zuschneiden, Drehen …).
+    fn as_select(&mut self) -> Option<&mut select::SelectTool> {
+        None
+    }
 }
 
 pub fn make_tool(kind: ToolKind, settings: &ToolSettings) -> Box<dyn Tool> {
@@ -210,6 +221,7 @@ pub fn make_tool(kind: ToolKind, settings: &ToolSettings) -> Box<dyn Tool> {
         ToolKind::Fill => Box::new(fill::Fill),
         ToolKind::Eraser => Box::new(eraser::Eraser::default()),
         ToolKind::Picker => Box::new(picker::Picker::default()),
+        ToolKind::Select => Box::new(select::SelectTool::new(settings.select_freeform)),
         ToolKind::Shape => match settings.shape {
             ShapeKind::Curve => Box::new(curve::Curve::default()),
             ShapeKind::Polygon => Box::new(polygon::PolygonTool::default()),

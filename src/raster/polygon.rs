@@ -3,18 +3,18 @@
 
 use crate::canvas::{Canvas, Rgba};
 
-pub fn fill_polygons(canvas: &mut Canvas, paths: &[Vec<(f32, f32)>], color: Rgba) {
-    let pts = paths.iter().flatten();
+/// Ruft `span(y, xl, xr)` für jede gefüllte Zeilenstrecke zwischen `ylo` und `yhi` auf.
+pub fn polygon_spans(paths: &[Vec<(f32, f32)>], ylo: i32, yhi: i32, mut span: impl FnMut(i32, i32, i32)) {
     let (mut ymin, mut ymax) = (f32::MAX, f32::MIN);
-    for &(_, y) in pts {
+    for &(_, y) in paths.iter().flatten() {
         ymin = ymin.min(y);
         ymax = ymax.max(y);
     }
     if ymin > ymax {
         return;
     }
-    let y0 = (ymin.ceil() as i32).max(0);
-    let y1 = (ymax.floor() as i32).min(canvas.height() as i32 - 1);
+    let y0 = (ymin.ceil() as i32).max(ylo);
+    let y1 = (ymax.floor() as i32).min(yhi);
 
     let mut xs: Vec<f32> = Vec::new();
     for y in y0..=y1 {
@@ -39,10 +39,34 @@ pub fn fill_polygons(canvas: &mut Canvas, paths: &[Vec<(f32, f32)>], color: Rgba
             let xl = pair[0].round() as i32;
             let xr = pair[1].round() as i32;
             if xr >= xl {
-                canvas.fill_rect(xl, y, xr - xl + 1, 1, color);
+                span(y, xl, xr);
             }
         }
     }
+}
+
+pub fn fill_polygons(canvas: &mut Canvas, paths: &[Vec<(f32, f32)>], color: Rgba) {
+    let yhi = canvas.height() as i32 - 1;
+    polygon_spans(paths, 0, yhi, |y, l, r| canvas.fill_rect(l, y, r - l + 1, 1, color));
+}
+
+/// Maske (w×h, Ursprung x0/y0) der Polygonfläche – für Freiform-Auswahlen.
+pub fn polygon_mask(path: &[(f32, f32)], x0: i32, y0: i32, w: u32, h: u32) -> Vec<bool> {
+    let mut m = vec![false; (w * h) as usize];
+    polygon_spans(&[path.to_vec()], y0, y0 + h as i32 - 1, |y, l, r| {
+        let row = ((y - y0) as u32 * w) as usize;
+        for x in l.max(x0)..=r.min(x0 + w as i32 - 1) {
+            m[row + (x - x0) as usize] = true;
+        }
+    });
+    // Umriss selbst gehört auch dazu
+    for &(x, y) in path {
+        let (px, py) = (x.round() as i32 - x0, y.round() as i32 - y0);
+        if px >= 0 && py >= 0 && (px as u32) < w && (py as u32) < h {
+            m[(py as u32 * w + px as u32) as usize] = true;
+        }
+    }
+    m
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Color32, RichText};
 
-use crate::app::{FileCmd, PaintApp, RibbonTab};
+use crate::app::{Cmd, PaintApp, RibbonTab, RotOp};
 use crate::io;
 use crate::tools::{shapes, ShapeKind, ToolKind};
 use crate::ui::palette;
@@ -25,11 +25,11 @@ pub fn show(app: &mut PaintApp, ctx: &egui::Context) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let redo = ui.add_enabled(app.history.can_redo(), egui::Button::new("Redo").small());
                     if redo.on_hover_text("Redo (Ctrl+Y)").clicked() {
-                        app.pending_cmd = Some(FileCmd::Redo);
+                        app.pending_cmd = Some(Cmd::Redo);
                     }
                     let undo = ui.add_enabled(app.history.can_undo(), egui::Button::new("Undo").small());
                     if undo.on_hover_text("Undo (Ctrl+Z)").clicked() {
-                        app.pending_cmd = Some(FileCmd::Undo);
+                        app.pending_cmd = Some(Cmd::Undo);
                     }
                 });
             });
@@ -47,25 +47,27 @@ pub fn show(app: &mut PaintApp, ctx: &egui::Context) {
 
 fn file_menu(app: &mut PaintApp, ui: &mut egui::Ui) {
     ui.set_min_width(190.0);
-    let mut item = |ui: &mut egui::Ui, text: &str, shortcut: &str, cmd: FileCmd| {
+    let mut item = |ui: &mut egui::Ui, text: &str, shortcut: &str, cmd: Cmd| {
         if ui.add(egui::Button::new(text).shortcut_text(shortcut)).clicked() {
             app.pending_cmd = Some(cmd);
             ui.close_menu();
         }
     };
-    item(ui, "New", "Ctrl+N", FileCmd::New);
-    item(ui, "Open…", "Ctrl+O", FileCmd::Open);
-    item(ui, "Save", "Ctrl+S", FileCmd::Save);
+    item(ui, "New", "Ctrl+N", Cmd::New);
+    item(ui, "Open…", "Ctrl+O", Cmd::Open);
+    item(ui, "Save", "Ctrl+S", Cmd::Save);
     ui.menu_button("Save as", |ui| {
         ui.set_min_width(160.0);
         for (i, (name, _)) in io::SAVE_FORMATS.iter().enumerate() {
-            item(ui, name, "", FileCmd::SaveAs(Some(i)));
+            item(ui, name, "", Cmd::SaveAs(Some(i)));
         }
         ui.separator();
-        item(ui, "Other formats…", "F12", FileCmd::SaveAs(None));
+        item(ui, "Other formats…", "F12", Cmd::SaveAs(None));
     });
     ui.separator();
-    item(ui, "Exit", "", FileCmd::Exit);
+    item(ui, "Properties", "Ctrl+E", Cmd::Properties);
+    ui.separator();
+    item(ui, "Exit", "", Cmd::Exit);
 }
 
 /// Eine Ribbon-Gruppe: Inhalt oben, grauer Titel unten, Trennlinie rechts.
@@ -89,8 +91,8 @@ fn placeholder(ui: &mut egui::Ui, name: &str) {
 }
 
 fn home_tab(app: &mut PaintApp, ui: &mut egui::Ui) {
-    placeholder(ui, "Clipboard");
-    placeholder(ui, "Image");
+    group(ui, "Clipboard", |ui| clipboard_group(app, ui));
+    group(ui, "Image", |ui| image_group(app, ui));
 
     group(ui, "Tools", |ui| {
         egui::Grid::new("tools_grid").spacing([2.0, 2.0]).show(ui, |ui| {
@@ -129,6 +131,73 @@ fn home_tab(app: &mut PaintApp, ui: &mut egui::Ui) {
     });
 
     group(ui, "Colors", |ui| palette::colors_group(ui, &mut app.colors, &mut app.palette));
+}
+
+/// Menüeintrag, der einen Befehl auslöst und das Menü schließt.
+fn cmd_item(app: &mut PaintApp, ui: &mut egui::Ui, text: &str, shortcut: &str, cmd: Cmd) {
+    if ui.add(egui::Button::new(text).shortcut_text(shortcut)).clicked() {
+        app.pending_cmd = Some(cmd);
+        ui.close_menu();
+    }
+}
+
+fn clipboard_group(app: &mut PaintApp, ui: &mut egui::Ui) {
+    ui.menu_button("Paste ▾", |ui| {
+        ui.set_min_width(150.0);
+        cmd_item(app, ui, "Paste", "Ctrl+V", Cmd::Paste);
+        cmd_item(app, ui, "Paste from…", "", Cmd::PasteFrom);
+    });
+    ui.vertical(|ui| {
+        let sel = app.has_selection();
+        if ui.add_enabled(sel, egui::Button::new("Cut")).on_hover_text("Cut (Ctrl+X)").clicked() {
+            app.pending_cmd = Some(Cmd::Cut);
+        }
+        if ui.add_enabled(sel, egui::Button::new("Copy")).on_hover_text("Copy (Ctrl+C)").clicked() {
+            app.pending_cmd = Some(Cmd::Copy);
+        }
+    });
+}
+
+fn image_group(app: &mut PaintApp, ui: &mut egui::Ui) {
+    let select_active = app.tool_kind == ToolKind::Select;
+    let free = app.settings.select_freeform;
+    let label = if select_active { "Select ▾ (active)" } else { "Select ▾" };
+    ui.menu_button(label, |ui| {
+        ui.set_min_width(190.0);
+        ui.label(RichText::new("Selection shapes").small().color(Color32::GRAY));
+        if ui.radio(select_active && !free, "Rectangular selection").clicked() {
+            app.pending_cmd = Some(Cmd::SelectMode(false));
+            ui.close_menu();
+        }
+        if ui.radio(select_active && free, "Free-form selection").clicked() {
+            app.pending_cmd = Some(Cmd::SelectMode(true));
+            ui.close_menu();
+        }
+        ui.separator();
+        ui.label(RichText::new("Selection options").small().color(Color32::GRAY));
+        cmd_item(app, ui, "Select all", "Ctrl+A", Cmd::SelectAll);
+        cmd_item(app, ui, "Invert selection", "", Cmd::InvertSelection);
+        cmd_item(app, ui, "Delete", "Del", Cmd::DeleteSelection);
+        ui.checkbox(&mut app.settings.transparent_selection, "Transparent selection");
+    });
+    ui.vertical(|ui| {
+        let sel = app.has_selection();
+        if ui.add_enabled(sel, egui::Button::new("Crop")).on_hover_text("Crop (Ctrl+Shift+X)").clicked() {
+            app.pending_cmd = Some(Cmd::Crop);
+        }
+        if ui.button("Resize").on_hover_text("Resize and skew (Ctrl+W)").clicked() {
+            app.pending_cmd = Some(Cmd::ResizeDialog);
+        }
+        ui.menu_button("Rotate ▾", |ui| {
+            ui.set_min_width(160.0);
+            for op in RotOp::ALL {
+                if ui.button(op.label()).clicked() {
+                    app.pending_cmd = Some(Cmd::Rotate(op));
+                    ui.close_menu();
+                }
+            }
+        });
+    });
 }
 
 fn shapes_group(app: &mut PaintApp, ui: &mut egui::Ui) {
