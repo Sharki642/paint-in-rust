@@ -406,6 +406,7 @@ mod tests {
             zoom: 1.0,
             shift: false,
             double_click: false,
+            dt: 0.0,
             back_to_previous_tool: false,
         };
         f(&mut ctx)

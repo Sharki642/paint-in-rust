@@ -6,6 +6,7 @@ use eframe::egui::{Color32, CursorIcon, Painter, Pos2, Rect, Stroke, StrokeKind,
 use crate::canvas::{Canvas, Rgba};
 use crate::history::History;
 
+pub mod brushes;
 mod curve;
 mod eraser;
 mod fill;
@@ -15,6 +16,7 @@ mod polygon;
 pub mod select;
 pub mod shapes;
 
+pub use brushes::BrushKind;
 pub use shapes::ShapeKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +41,8 @@ pub enum ToolKind {
     Shape,
     /// Rechteck oder Freiform, steht in `ToolSettings::select_freeform`.
     Select,
+    /// Welcher Pinsel, steht in `ToolSettings::brush`.
+    Brush,
 }
 
 impl ToolKind {
@@ -50,6 +54,7 @@ impl ToolKind {
             ToolKind::Picker => "Color picker",
             ToolKind::Shape => "Shapes",
             ToolKind::Select => "Select",
+            ToolKind::Brush => "Brushes",
         }
     }
 
@@ -59,7 +64,7 @@ impl ToolKind {
             ToolKind::Pencil => &[1, 2, 3, 4],
             ToolKind::Eraser => &[4, 6, 8, 10],
             ToolKind::Shape => &[1, 3, 5, 8],
-            ToolKind::Fill | ToolKind::Picker | ToolKind::Select => &[],
+            ToolKind::Fill | ToolKind::Picker | ToolKind::Select | ToolKind::Brush => &[],
         }
     }
 }
@@ -104,11 +109,18 @@ pub struct ToolSettings {
     pub fill: bool,
     pub select_freeform: bool,
     pub transparent_selection: bool,
+    pub brush: BrushKind,
+    /// gewählte Größe je Pinsel (Index = `BrushKind::index`)
+    pub brush_sizes: [u32; 9],
 }
 
 impl Default for ToolSettings {
     fn default() -> Self {
-        Self { pencil_size: 1, eraser_size: 8, shape_size: 1, shape: ShapeKind::Rect, outline: true, fill: false, select_freeform: false, transparent_selection: false }
+        Self { pencil_size: 1, eraser_size: 8, shape_size: 1, shape: ShapeKind::Rect, outline: true, fill: false, select_freeform: false,
+            transparent_selection: false,
+            brush: BrushKind::Brush,
+            brush_sizes: BrushKind::ALL.map(|k| k.sizes()[1]),
+        }
     }
 }
 
@@ -118,8 +130,21 @@ impl ToolSettings {
             ToolKind::Pencil => Some(&mut self.pencil_size),
             ToolKind::Eraser => Some(&mut self.eraser_size),
             ToolKind::Shape => Some(&mut self.shape_size),
+            ToolKind::Brush => Some(&mut self.brush_sizes[self.brush.index()]),
             _ => None,
         }
+    }
+
+    /// Wählbare Größen für das Tool (Pinsel haben je eigene Listen).
+    pub fn sizes_for(&self, kind: ToolKind) -> &'static [u32] {
+        match kind {
+            ToolKind::Brush => self.brush.sizes(),
+            k => k.sizes(),
+        }
+    }
+
+    pub fn brush_size(&self, kind: BrushKind) -> u32 {
+        self.brush_sizes[kind.index()]
     }
 }
 
@@ -133,6 +158,8 @@ pub struct ToolCtx<'a> {
     pub zoom: f32,
     pub shift: bool,
     pub double_click: bool,
+    /// Sekunden seit dem letzten Frame (Airbrush)
+    pub dt: f32,
     /// Tool möchte zum vorherigen Tool zurück (z. B. Pipette nach dem Klick).
     pub back_to_previous_tool: bool,
 }
@@ -209,6 +236,11 @@ pub trait Tool {
         CursorIcon::Crosshair
     }
 
+    /// true = App soll laufend neu zeichnen (z. B. Airbrush bei gedrückter Taste).
+    fn animating(&self) -> bool {
+        false
+    }
+
     /// Zugriff auf das Auswahl-Tool (Zwischenablage, Zuschneiden, Drehen …).
     fn as_select(&mut self) -> Option<&mut select::SelectTool> {
         None
@@ -221,6 +253,7 @@ pub fn make_tool(kind: ToolKind, settings: &ToolSettings) -> Box<dyn Tool> {
         ToolKind::Fill => Box::new(fill::Fill),
         ToolKind::Eraser => Box::new(eraser::Eraser::default()),
         ToolKind::Picker => Box::new(picker::Picker::default()),
+        ToolKind::Brush => Box::new(brushes::BrushTool::new(settings.brush)),
         ToolKind::Select => Box::new(select::SelectTool::new(settings.select_freeform)),
         ToolKind::Shape => match settings.shape {
             ShapeKind::Curve => Box::new(curve::Curve::default()),

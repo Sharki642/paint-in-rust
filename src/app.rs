@@ -7,7 +7,7 @@ use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, Vec2};
 use crate::canvas::{Canvas, Dirty, WHITE};
 use crate::history::History;
 use crate::io;
-use crate::tools::{self, Btn, CanvasView, Colors, OverlayCtx, Pos, ShapeKind, Tool, ToolCtx, ToolKind, ToolSettings};
+use crate::tools::{self, Btn, BrushKind, CanvasView, Colors, OverlayCtx, Pos, ShapeKind, Tool, ToolCtx, ToolKind, ToolSettings};
 use crate::ui;
 use crate::raster::transform::Img;
 use crate::ui::dialogs::{PropsDlg, ResizeDlg};
@@ -99,6 +99,7 @@ pub struct PaintApp {
     last_tool_pos: Pos,
     shift: bool,
     double_click: bool,
+    dt: f32,
     /// Fläche der Leinwand inkl. Rand (für Klicks neben eine schwebende Form)
     last_area: Rect,
     /// Größe der aktuellen Form/Auswahl für die Statusleiste
@@ -158,6 +159,7 @@ impl PaintApp {
             last_tool_pos: Pos { x: 0, y: 0 },
             shift: false,
             double_click: false,
+            dt: 0.0,
             last_area: Rect::NOTHING,
             selection_size: None,
             resize_preview: None,
@@ -384,6 +386,17 @@ impl PaintApp {
         self.active_btn = None;
     }
 
+    pub fn select_brush(&mut self, brush: BrushKind) {
+        if self.tool_kind == ToolKind::Brush && self.settings.brush == brush {
+            return;
+        }
+        self.finish_tool();
+        self.settings.brush = brush;
+        self.tool_kind = ToolKind::Brush;
+        self.tool = tools::make_tool(ToolKind::Brush, &self.settings);
+        self.active_btn = None;
+    }
+
     pub fn select_shape(&mut self, shape: ShapeKind) {
         if self.tool_kind == ToolKind::Shape && self.settings.shape == shape {
             return;
@@ -405,6 +418,7 @@ impl PaintApp {
             zoom: self.zoom,
             shift: self.shift,
             double_click: self.double_click,
+            dt: self.dt,
             back_to_previous_tool: false,
         };
         f(self.tool.as_mut(), &mut ctx);
@@ -799,8 +813,12 @@ impl eframe::App for PaintApp {
         self.sync_texture(ctx);
 
         ui::ribbon::show(self, ctx);
-        // Schwebende Form an geänderte Farbe/Stärke/Füllung anpassen
+        // Schwebende Form an geänderte Farbe/Stärke/Füllung anpassen, Airbrush sprühen
+        self.dt = ctx.input(|i| i.stable_dt);
         self.run_tool(|t, c| t.refresh(c));
+        if self.tool.animating() {
+            ctx.request_repaint();
+        }
         if self.show_statusbar {
             ui::statusbar::show(self, ctx);
         }

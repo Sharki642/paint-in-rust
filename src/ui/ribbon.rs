@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, RichText};
 
 use crate::app::{Cmd, PaintApp, RibbonTab, RotOp};
 use crate::io;
-use crate::tools::{shapes, ShapeKind, ToolKind};
+use crate::tools::{shapes, BrushKind, ShapeKind, ToolKind};
 use crate::ui::palette;
 
 const RIBBON_HEIGHT: f32 = 78.0;
@@ -84,12 +84,6 @@ fn group(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
     ui.separator();
 }
 
-fn placeholder(ui: &mut egui::Ui, name: &str) {
-    group(ui, name, |ui| {
-        ui.add_enabled(false, egui::Label::new("…"));
-    });
-}
-
 fn home_tab(app: &mut PaintApp, ui: &mut egui::Ui) {
     group(ui, "Clipboard", |ui| clipboard_group(app, ui));
     group(ui, "Image", |ui| image_group(app, ui));
@@ -107,19 +101,20 @@ fn home_tab(app: &mut PaintApp, ui: &mut egui::Ui) {
         });
     });
 
-    placeholder(ui, "Brushes");
+    group(ui, "Brushes", |ui| brushes_group(app, ui));
 
     group(ui, "Shapes", |ui| shapes_group(app, ui));
 
     group(ui, "Size", |ui| {
         let kind = app.tool_kind;
+        let sizes = app.settings.sizes_for(kind);
         match app.settings.size_mut(kind) {
             Some(size) => {
                 egui::ComboBox::from_id_salt("size")
                     .width(60.0)
                     .selected_text(format!("{size}px"))
                     .show_ui(ui, |ui| {
-                        for &v in kind.sizes() {
+                        for &v in sizes {
                             ui.selectable_value(size, v, format!("{v}px"));
                         }
                     });
@@ -198,6 +193,26 @@ fn image_group(app: &mut PaintApp, ui: &mut egui::Ui) {
             }
         });
     });
+}
+
+fn brushes_group(app: &mut PaintApp, ui: &mut egui::Ui) {
+    let active = app.tool_kind == ToolKind::Brush;
+    let label = format!("{} ▾", app.settings.brush.label());
+    let btn = egui::Button::new(label).selected(active);
+    let resp = egui::menu::menu_custom_button(ui, btn, |ui| {
+        ui.set_min_width(170.0);
+        for k in BrushKind::ALL {
+            if ui.radio(active && app.settings.brush == k, k.label()).clicked() {
+                app.select_brush(k);
+                ui.close_menu();
+            }
+        }
+    });
+    // Klick auf den Knopf selbst aktiviert den zuletzt gewählten Pinsel
+    if resp.response.clicked() && !active {
+        let b = app.settings.brush;
+        app.select_brush(b);
+    }
 }
 
 fn shapes_group(app: &mut PaintApp, ui: &mut egui::Ui) {
