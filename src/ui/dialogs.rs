@@ -96,7 +96,49 @@ fn ok_cancel(ui: &mut egui::Ui) -> Option<bool> {
     r
 }
 
+/// Tastenkürzel für den Hilfe-Dialog (F1).
+const SHORTCUTS: &[(&str, &str)] = &[
+    ("Ctrl+N / Ctrl+O / Ctrl+S", "New / Open / Save"),
+    ("F12", "Save as"),
+    ("Ctrl+E", "Image properties"),
+    ("Ctrl+Z / Ctrl+Y", "Undo / Redo"),
+    ("Ctrl+A", "Select all"),
+    ("Ctrl+X / Ctrl+C / Ctrl+V", "Cut / Copy / Paste"),
+    ("Del", "Delete selection"),
+    ("Ctrl+Shift+X", "Crop"),
+    ("Ctrl+W", "Resize and skew"),
+    ("Enter / Esc", "Apply floating shape, selection or text"),
+    ("Right click while drawing", "Cancel the stroke"),
+    ("Shift + drag", "Square, circle, 45° line"),
+    ("Ctrl+B / Ctrl+I / Ctrl+U", "Bold / Italic / Underline (text)"),
+    ("Ctrl+PgUp / Ctrl+PgDn", "Zoom in / out"),
+    ("Ctrl + mouse wheel", "Zoom"),
+    ("Ctrl+R / Ctrl+G", "Rulers / Gridlines"),
+    ("F11", "Full screen"),
+    ("F1", "This list"),
+];
+
 pub fn show(app: &mut PaintApp, ctx: &egui::Context) {
+    if app.show_help {
+        let m = egui::Modal::new(egui::Id::new("help")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.heading("Keyboard shortcuts");
+            ui.add_space(6.0);
+            egui::Grid::new("shortcuts").num_columns(2).striped(true).spacing([16.0, 4.0]).show(ui, |ui| {
+                for (k, what) in SHORTCUTS {
+                    ui.label(RichText::new(*k).monospace());
+                    ui.label(*what);
+                    ui.end_row();
+                }
+            });
+            ui.add_space(10.0);
+            ui.button("Close").clicked()
+        });
+        if m.inner || m.should_close() {
+            app.show_help = false;
+        }
+    }
+
     if let Some(dlg) = &mut app.resize_dlg {
         let m = egui::Modal::new(egui::Id::new("resize_dlg")).show(ctx, |ui| {
             ui.set_width(280.0);

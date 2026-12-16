@@ -1,6 +1,6 @@
 //! Farbgruppe im Ribbon: Color 1/2, 20 Grundfarben, 10 eigene Farben, „Edit colors“.
 
-use eframe::egui::{self, Color32, Response, RichText, Sense, Stroke, StrokeKind, Vec2};
+use eframe::egui::{self, Color32, Response, Sense, Stroke, StrokeKind, Vec2};
 
 use crate::canvas::Rgba;
 use crate::tools::Colors;
@@ -77,19 +77,25 @@ fn swatch(ui: &mut egui::Ui, color: Option<Rgba>, size: f32, selected: bool) -> 
 
 /// Großes „Color 1“ / „Color 2“-Feld mit Beschriftung.
 fn big_slot(ui: &mut egui::Ui, label: &str, color: Rgba, selected: bool) -> bool {
-    let mut clicked = false;
-    let frame = egui::Frame::default()
-        .fill(if selected { Color32::from_rgb(201, 224, 247) } else { Color32::TRANSPARENT })
-        .stroke(Stroke::new(1.0_f32, if selected { SELECT_BLUE } else { Color32::TRANSPARENT }))
-        .inner_margin(egui::Margin::same(3));
-    let r = frame.show(ui, |ui| {
-        ui.vertical_centered(|ui| {
-            ui.set_width(40.0);
-            clicked |= swatch(ui, Some(color), 30.0, false).clicked();
-            ui.label(RichText::new(label).small());
-        });
-    });
-    clicked || r.response.interact(Sense::click()).clicked()
+    // feste Größe – ein Frame mit vertical_centered würde die ganze Breite füllen
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(46.0, 66.0), Sense::click());
+    let p = ui.painter();
+    if selected {
+        p.rect(r, 0.0, crate::ui::ribbon::SEL_BG, Stroke::new(1.0_f32, crate::ui::ribbon::SEL_LINE), StrokeKind::Inside);
+    } else if resp.hovered() {
+        p.rect(r, 0.0, crate::ui::ribbon::HOVER_BG, Stroke::new(1.0_f32, crate::ui::ribbon::HOVER_LINE), StrokeKind::Inside);
+    }
+    let sw = eframe::egui::Rect::from_center_size(r.center_top() + Vec2::new(0.0, 21.0), Vec2::splat(30.0));
+    p.rect(sw, 0.0, Color32::WHITE, Stroke::new(1.0_f32, Color32::from_gray(160)), StrokeKind::Inside);
+    p.rect_filled(sw.shrink(2.0), 0.0, to_c32(color));
+    let font = eframe::egui::FontId::proportional(11.0);
+    let mut words = label.split(' ');
+    let c = Color32::from_gray(30);
+    if let (Some(a), Some(b)) = (words.next(), words.next()) {
+        p.text(r.center_top() + Vec2::new(0.0, 45.0), eframe::egui::Align2::CENTER_CENTER, a, font.clone(), c);
+        p.text(r.center_top() + Vec2::new(0.0, 57.0), eframe::egui::Align2::CENTER_CENTER, b, font, c);
+    }
+    resp.clicked()
 }
 
 pub fn colors_group(ui: &mut egui::Ui, colors: &mut Colors, pal: &mut PaletteUi) {
@@ -124,13 +130,28 @@ pub fn colors_group(ui: &mut egui::Ui, colors: &mut Colors, pal: &mut PaletteUi)
         }
     });
 
-    if ui.button("Edit\ncolors").clicked() {
+    if edit_colors_button(ui).clicked() {
         pal.edit_color = to_c32(match pal.active {
             Slot::One => colors.color1,
             Slot::Two => colors.color2,
         });
         pal.edit_open = true;
     }
+}
+
+/// Großer Knopf „Edit colors“ mit selbst gezeichnetem Farbkreis.
+fn edit_colors_button(ui: &mut egui::Ui) -> Response {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(50.0, 66.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect(r, 0.0, crate::ui::ribbon::HOVER_BG, Stroke::new(1.0_f32, crate::ui::ribbon::HOVER_LINE), StrokeKind::Inside);
+    }
+    let ir = eframe::egui::Rect::from_center_size(r.center_top() + Vec2::new(0.0, 20.0), Vec2::splat(30.0));
+    crate::ui::icons::paint(ui.painter(), crate::ui::icons::Icon::EditColors, ir);
+    let font = eframe::egui::FontId::proportional(12.0);
+    let c = Color32::from_gray(30);
+    ui.painter().text(r.center_top() + Vec2::new(0.0, 44.0), eframe::egui::Align2::CENTER_CENTER, "Edit", font.clone(), c);
+    ui.painter().text(r.center_top() + Vec2::new(0.0, 57.0), eframe::egui::Align2::CENTER_CENTER, "colors", font, c);
+    resp.on_hover_text("Edit colors")
 }
 
 /// „Edit colors“-Dialog. OK übernimmt die Farbe in den aktiven Slot

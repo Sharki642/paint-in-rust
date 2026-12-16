@@ -70,6 +70,7 @@ pub enum Cmd {
     Rotate(RotOp),
     ResizeDialog,
     Properties,
+    Help,
 }
 
 /// Aktion, die auf die Antwort von „Änderungen speichern?“ wartet.
@@ -133,6 +134,7 @@ pub struct PaintApp {
     pub error: Option<String>,
     pub resize_dlg: Option<ResizeDlg>,
     pub props_dlg: Option<PropsDlg>,
+    pub show_help: bool,
 
     // Zwischenablage (System + interne Kopie als Rückfall)
     clipboard: Option<arboard::Clipboard>,
@@ -158,6 +160,19 @@ impl PaintApp {
         cc.egui_ctx.set_theme(egui::ThemePreference::Light);
         // Strg+/Strg− zoomen die Leinwand, nicht die ganze Oberfläche.
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        // Optik wie Windows 10: hellblaue Hover-/Auswahlfarben
+        cc.egui_ctx.all_styles_mut(|s| {
+            let v = &mut s.visuals;
+            v.selection.bg_fill = ui::ribbon::SEL_BG;
+            v.selection.stroke = Stroke::new(1.0_f32, Color32::from_rgb(0, 84, 153));
+            v.widgets.hovered.weak_bg_fill = ui::ribbon::HOVER_BG;
+            v.widgets.hovered.bg_fill = ui::ribbon::HOVER_BG;
+            v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ui::ribbon::HOVER_LINE);
+            v.widgets.active.weak_bg_fill = ui::ribbon::SEL_BG;
+            v.widgets.active.bg_stroke = Stroke::new(1.0_f32, ui::ribbon::SEL_LINE);
+            v.window_fill = Color32::from_rgb(250, 250, 250);
+            s.spacing.button_padding = Vec2::new(6.0, 3.0);
+        });
 
         let mut canvas = Canvas::new(512, 342, WHITE);
         let history = History::new(&mut canvas);
@@ -200,6 +215,7 @@ impl PaintApp {
             error: None,
             resize_dlg: None,
             props_dlg: None,
+            show_help: false,
             clipboard: None,
             clip_internal: None,
             v_press_seen: false,
@@ -338,6 +354,7 @@ impl PaintApp {
             Cmd::Rotate(op) => self.rotate(op),
             Cmd::ResizeDialog => self.open_resize_dialog(),
             Cmd::Properties => self.open_properties(),
+            Cmd::Help => self.show_help = true,
         }
     }
 
@@ -513,15 +530,30 @@ impl PaintApp {
             self.pending_cmd = file_cmd;
         }
 
-        // View: Lineale (Strg+R), Gitter (Strg+G), Vollbild (F11)
-        let (rulers, grid, full) = ctx.input_mut(|i| {
+        // View: Lineale (Strg+R), Gitter (Strg+G), Vollbild (F11), Hilfe (F1)
+        let (rulers, grid, full, help) = ctx.input_mut(|i| {
             use egui::{Key, KeyboardShortcut, Modifiers};
             (
                 i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::R)),
                 i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::G)),
                 i.consume_shortcut(&KeyboardShortcut::new(Modifiers::NONE, Key::F11)),
+                i.consume_shortcut(&KeyboardShortcut::new(Modifiers::NONE, Key::F1)),
             )
         });
+        self.show_help |= help;
+
+        // Text: Strg+B/I/U schalten Fett/Kursiv/Unterstrichen
+        if self.tool_kind == ToolKind::Text {
+            let (b, it, u) = ctx.input_mut(|i| {
+                use egui::{Key, KeyboardShortcut, Modifiers};
+                let c = |k| KeyboardShortcut::new(Modifiers::COMMAND, k);
+                (i.consume_shortcut(&c(Key::B)), i.consume_shortcut(&c(Key::I)), i.consume_shortcut(&c(Key::U)))
+            });
+            let t = &mut self.settings.text;
+            t.bold ^= b;
+            t.italic ^= it;
+            t.underline ^= u;
+        }
         self.show_rulers ^= rulers;
         self.show_grid ^= grid;
         if full {
@@ -569,7 +601,7 @@ impl PaintApp {
     }
 
     pub fn modal_open(&self) -> bool {
-        self.confirm.is_some() || self.error.is_some() || self.resize_dlg.is_some() || self.props_dlg.is_some()
+        self.confirm.is_some() || self.error.is_some() || self.resize_dlg.is_some() || self.props_dlg.is_some() || self.show_help
     }
 
     /// Ausschneiden/Kopieren/Einfügen, Strg+A usw.
