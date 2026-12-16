@@ -15,6 +15,7 @@ mod picker;
 mod polygon;
 pub mod select;
 pub mod shapes;
+pub mod text;
 
 pub use brushes::BrushKind;
 pub use shapes::ShapeKind;
@@ -43,6 +44,7 @@ pub enum ToolKind {
     Select,
     /// Welcher Pinsel, steht in `ToolSettings::brush`.
     Brush,
+    Text,
 }
 
 impl ToolKind {
@@ -55,6 +57,7 @@ impl ToolKind {
             ToolKind::Shape => "Shapes",
             ToolKind::Select => "Select",
             ToolKind::Brush => "Brushes",
+            ToolKind::Text => "Text",
         }
     }
 
@@ -64,7 +67,7 @@ impl ToolKind {
             ToolKind::Pencil => &[1, 2, 3, 4],
             ToolKind::Eraser => &[4, 6, 8, 10],
             ToolKind::Shape => &[1, 3, 5, 8],
-            ToolKind::Fill | ToolKind::Picker | ToolKind::Select | ToolKind::Brush => &[],
+            ToolKind::Fill | ToolKind::Picker | ToolKind::Select | ToolKind::Brush | ToolKind::Text => &[],
         }
     }
 }
@@ -112,6 +115,7 @@ pub struct ToolSettings {
     pub brush: BrushKind,
     /// gewählte Größe je Pinsel (Index = `BrushKind::index`)
     pub brush_sizes: [u32; 9],
+    pub text: text::TextStyle,
 }
 
 impl Default for ToolSettings {
@@ -120,6 +124,7 @@ impl Default for ToolSettings {
             transparent_selection: false,
             brush: BrushKind::Brush,
             brush_sizes: BrushKind::ALL.map(|k| k.sizes()[1]),
+            text: text::TextStyle::default(),
         }
     }
 }
@@ -236,6 +241,14 @@ pub trait Tool {
         CursorIcon::Crosshair
     }
 
+    /// true = Tool bekommt alle Tastatur-Ereignisse (Text-Tool beim Tippen).
+    fn wants_keyboard(&self) -> bool {
+        false
+    }
+
+    /// Tastatur-/Text-Ereignisse dieses Frames (nur wenn `wants_keyboard`).
+    fn on_events(&mut self, _ctx: &mut ToolCtx, _events: &[eframe::egui::Event]) {}
+
     /// true = App soll laufend neu zeichnen (z. B. Airbrush bei gedrückter Taste).
     fn animating(&self) -> bool {
         false
@@ -253,6 +266,7 @@ pub fn make_tool(kind: ToolKind, settings: &ToolSettings) -> Box<dyn Tool> {
         ToolKind::Fill => Box::new(fill::Fill),
         ToolKind::Eraser => Box::new(eraser::Eraser::default()),
         ToolKind::Picker => Box::new(picker::Picker::default()),
+        ToolKind::Text => Box::new(text::TextTool::default()),
         ToolKind::Brush => Box::new(brushes::BrushTool::new(settings.brush)),
         ToolKind::Select => Box::new(select::SelectTool::new(settings.select_freeform)),
         ToolKind::Shape => match settings.shape {

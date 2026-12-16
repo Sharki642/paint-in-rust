@@ -31,6 +31,8 @@ pub const WORKSPACE_BG: Color32 = Color32::from_rgb(201, 211, 226);
 pub enum RibbonTab {
     Home,
     View,
+    /// Kontext-Tab, nur sichtbar solange das Text-Tool aktiv ist
+    Text,
 }
 
 /// Befehle aus Menü, Schnellzugriff und Tastenkürzeln. Werden erst am Frame-Ende ausgeführt,
@@ -384,6 +386,16 @@ impl PaintApp {
         self.tool_kind = kind;
         self.tool = tools::make_tool(kind, &self.settings);
         self.active_btn = None;
+
+        // Text-Tab ein-/ausblenden wie im Original
+        if kind == ToolKind::Text {
+            if self.settings.text.family.is_empty() {
+                self.settings.text.family = crate::fonts::default_family();
+            }
+            self.ribbon_tab = RibbonTab::Text;
+        } else if self.ribbon_tab == RibbonTab::Text {
+            self.ribbon_tab = RibbonTab::Home;
+        }
     }
 
     pub fn select_brush(&mut self, brush: BrushKind) {
@@ -468,11 +480,23 @@ impl PaintApp {
             self.pending_cmd = file_cmd;
         }
 
-        self.handle_edit_shortcuts(ctx);
+        if self.tool.wants_keyboard() {
+            // Beim Tippen bekommt das Text-Tool die Tastatur (keine Entf/Strg+A/Enter-Kürzel)
+            if !self.modal_open() {
+                let events = ctx.input(|i| i.events.clone());
+                self.run_tool(|t, c| t.on_events(c, &events));
+                if !self.tool.is_busy() {
+                    self.history.commit(&mut self.canvas);
+                }
+            }
+        } else {
+            self.handle_edit_shortcuts(ctx);
 
-        // Schwebende Form/Auswahl: Enter/Esc fixieren
-        if self.tool.is_busy() && self.active_btn.is_none() {
-            if ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)) {
+            // Schwebende Form/Auswahl: Enter/Esc fixieren
+            if self.tool.is_busy()
+                && self.active_btn.is_none()
+                && ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape))
+            {
                 self.finish_tool();
             }
         }

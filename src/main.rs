@@ -1,5 +1,6 @@
 mod app;
 mod canvas;
+mod fonts;
 mod history;
 mod io;
 mod raster;

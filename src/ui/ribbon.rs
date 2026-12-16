@@ -4,7 +4,8 @@ use eframe::egui::{self, Color32, RichText};
 
 use crate::app::{Cmd, PaintApp, RibbonTab, RotOp};
 use crate::io;
-use crate::tools::{shapes, BrushKind, ShapeKind, ToolKind};
+use crate::fonts;
+use crate::tools::{shapes, text, BrushKind, ShapeKind, ToolKind};
 use crate::ui::palette;
 
 const RIBBON_HEIGHT: f32 = 78.0;
@@ -20,6 +21,12 @@ pub fn show(app: &mut PaintApp, ctx: &egui::Context) {
                 egui::menu::menu_custom_button(ui, file, |ui| file_menu(app, ui));
                 ui.selectable_value(&mut app.ribbon_tab, RibbonTab::Home, "Home");
                 ui.selectable_value(&mut app.ribbon_tab, RibbonTab::View, "View");
+                if app.tool_kind == ToolKind::Text {
+                    let text_tab = RichText::new("Text").color(Color32::from_rgb(160, 100, 0));
+                    ui.selectable_value(&mut app.ribbon_tab, RibbonTab::Text, text_tab);
+                } else if app.ribbon_tab == RibbonTab::Text {
+                    app.ribbon_tab = RibbonTab::Home;
+                }
 
                 // Schnellzugriff: Undo / Redo
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -40,6 +47,7 @@ pub fn show(app: &mut PaintApp, ctx: &egui::Context) {
                 match app.ribbon_tab {
                     RibbonTab::Home => home_tab(app, ui),
                     RibbonTab::View => view_tab(app, ui),
+                    RibbonTab::Text => text_tab(app, ui),
                 }
             });
         });
@@ -92,7 +100,7 @@ fn home_tab(app: &mut PaintApp, ui: &mut egui::Ui) {
         egui::Grid::new("tools_grid").spacing([2.0, 2.0]).show(ui, |ui| {
             tool_button(app, ui, ToolKind::Pencil, "Pencil");
             tool_button(app, ui, ToolKind::Fill, "Fill");
-            ui.add_enabled(false, egui::Button::new("A"));
+            tool_button(app, ui, ToolKind::Text, "A");
             ui.end_row();
             tool_button(app, ui, ToolKind::Eraser, "Eraser");
             tool_button(app, ui, ToolKind::Picker, "Picker");
@@ -266,6 +274,51 @@ fn tool_button(app: &mut PaintApp, ui: &mut egui::Ui, kind: ToolKind, text: &str
     if ui.selectable_label(app.tool_kind == kind, text).on_hover_text(kind.label()).clicked() {
         app.select_tool(kind);
     }
+}
+
+fn text_tab(app: &mut PaintApp, ui: &mut egui::Ui) {
+    group(ui, "Clipboard", |ui| clipboard_group(app, ui));
+
+    group(ui, "Font", |ui| {
+        ui.vertical(|ui| {
+            let st = &mut app.settings.text;
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("font_family")
+                    .width(170.0)
+                    .height(400.0)
+                    .selected_text(st.family.clone())
+                    .show_ui(ui, |ui| {
+                        for f in fonts::families() {
+                            ui.selectable_value(&mut st.family, f.clone(), f);
+                        }
+                    });
+                egui::ComboBox::from_id_salt("font_size")
+                    .width(50.0)
+                    .selected_text(format!("{}", st.size_pt))
+                    .show_ui(ui, |ui| {
+                        for s in text::FONT_SIZES {
+                            ui.selectable_value(&mut st.size_pt, s, format!("{s}"));
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
+                ui.toggle_value(&mut st.bold, RichText::new(" B ").strong()).on_hover_text("Bold");
+                ui.toggle_value(&mut st.italic, RichText::new(" I ").italics()).on_hover_text("Italic");
+                ui.toggle_value(&mut st.underline, RichText::new(" U ").underline()).on_hover_text("Underline");
+                ui.toggle_value(&mut st.strike, RichText::new(" S ").strikethrough()).on_hover_text("Strikethrough");
+            });
+        });
+    });
+
+    group(ui, "Background", |ui| {
+        ui.vertical(|ui| {
+            let st = &mut app.settings.text;
+            ui.radio_value(&mut st.opaque, false, "Transparent");
+            ui.radio_value(&mut st.opaque, true, "Opaque");
+        });
+    });
+
+    group(ui, "Colors", |ui| palette::colors_group(ui, &mut app.colors, &mut app.palette));
 }
 
 fn view_tab(app: &mut PaintApp, ui: &mut egui::Ui) {
