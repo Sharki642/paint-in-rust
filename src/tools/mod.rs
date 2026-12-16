@@ -10,6 +10,7 @@ pub mod brushes;
 mod curve;
 mod eraser;
 mod fill;
+mod magnifier;
 mod pencil;
 mod picker;
 mod polygon;
@@ -45,6 +46,7 @@ pub enum ToolKind {
     /// Welcher Pinsel, steht in `ToolSettings::brush`.
     Brush,
     Text,
+    Magnifier,
 }
 
 impl ToolKind {
@@ -58,6 +60,7 @@ impl ToolKind {
             ToolKind::Select => "Select",
             ToolKind::Brush => "Brushes",
             ToolKind::Text => "Text",
+            ToolKind::Magnifier => "Magnifier",
         }
     }
 
@@ -67,7 +70,7 @@ impl ToolKind {
             ToolKind::Pencil => &[1, 2, 3, 4],
             ToolKind::Eraser => &[4, 6, 8, 10],
             ToolKind::Shape => &[1, 3, 5, 8],
-            ToolKind::Fill | ToolKind::Picker | ToolKind::Select | ToolKind::Brush | ToolKind::Text => &[],
+            ToolKind::Fill | ToolKind::Picker | ToolKind::Select | ToolKind::Brush | ToolKind::Text | ToolKind::Magnifier => &[],
         }
     }
 }
@@ -165,6 +168,8 @@ pub struct ToolCtx<'a> {
     pub double_click: bool,
     /// Sekunden seit dem letzten Frame (Airbrush)
     pub dt: f32,
+    /// Lupe: (vergrößern?, Mittelpunkt in Bildkoordinaten)
+    pub zoom_request: Option<(bool, Pos)>,
     /// Tool möchte zum vorherigen Tool zurück (z. B. Pipette nach dem Klick).
     pub back_to_previous_tool: bool,
 }
@@ -206,6 +211,8 @@ impl CanvasView {
 
 pub struct OverlayCtx<'a> {
     pub view: CanvasView,
+    /// Sichtbarer Bereich der Arbeitsfläche (Bildschirm)
+    pub viewport: Rect,
     pub hover: Option<Pos>,
     pub settings: &'a ToolSettings,
     pub colors: &'a Colors,
@@ -266,6 +273,7 @@ pub fn make_tool(kind: ToolKind, settings: &ToolSettings) -> Box<dyn Tool> {
         ToolKind::Fill => Box::new(fill::Fill),
         ToolKind::Eraser => Box::new(eraser::Eraser::default()),
         ToolKind::Picker => Box::new(picker::Picker::default()),
+        ToolKind::Magnifier => Box::new(magnifier::Magnifier),
         ToolKind::Text => Box::new(text::TextTool::default()),
         ToolKind::Brush => Box::new(brushes::BrushTool::new(settings.brush)),
         ToolKind::Select => Box::new(select::SelectTool::new(settings.select_freeform)),

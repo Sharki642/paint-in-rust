@@ -326,8 +326,13 @@ pub fn paint_icon(painter: &Painter, kind: ShapeKind, rect: eframe::egui::Rect, 
             painter.add(Shape::line(to(&pts), s));
         }
         _ => {
+            // Einzelne Segmente statt closed_line: egui setzt sonst an sehr spitzen Ecken
+            // (z. B. Herz) Gehrungs-Spitzen, die weit aus dem Symbol herausragen.
             for p in shape_paths(kind, r.left(), r.top(), r.right(), r.bottom()) {
-                painter.add(Shape::closed_line(to(&p), s));
+                let pts = to(&p);
+                for i in 0..pts.len() {
+                    painter.line_segment([pts[i], pts[(i + 1) % pts.len()]], s);
+                }
             }
         }
     }

@@ -104,7 +104,7 @@ fn home_tab(app: &mut PaintApp, ui: &mut egui::Ui) {
             ui.end_row();
             tool_button(app, ui, ToolKind::Eraser, "Eraser");
             tool_button(app, ui, ToolKind::Picker, "Picker");
-            ui.add_enabled(false, egui::Button::new("🔍"));
+            tool_button(app, ui, ToolKind::Magnifier, "🔍");
             ui.end_row();
         });
     });
@@ -145,7 +145,7 @@ fn cmd_item(app: &mut PaintApp, ui: &mut egui::Ui, text: &str, shortcut: &str, c
 }
 
 fn clipboard_group(app: &mut PaintApp, ui: &mut egui::Ui) {
-    ui.menu_button("Paste ▾", |ui| {
+    ui.menu_button("Paste ⏷", |ui| {
         ui.set_min_width(150.0);
         cmd_item(app, ui, "Paste", "Ctrl+V", Cmd::Paste);
         cmd_item(app, ui, "Paste from…", "", Cmd::PasteFrom);
@@ -164,7 +164,7 @@ fn clipboard_group(app: &mut PaintApp, ui: &mut egui::Ui) {
 fn image_group(app: &mut PaintApp, ui: &mut egui::Ui) {
     let select_active = app.tool_kind == ToolKind::Select;
     let free = app.settings.select_freeform;
-    let label = if select_active { "Select ▾ (active)" } else { "Select ▾" };
+    let label = if select_active { "Select ⏷ (active)" } else { "Select ⏷" };
     ui.menu_button(label, |ui| {
         ui.set_min_width(190.0);
         ui.label(RichText::new("Selection shapes").small().color(Color32::GRAY));
@@ -191,7 +191,7 @@ fn image_group(app: &mut PaintApp, ui: &mut egui::Ui) {
         if ui.button("Resize").on_hover_text("Resize and skew (Ctrl+W)").clicked() {
             app.pending_cmd = Some(Cmd::ResizeDialog);
         }
-        ui.menu_button("Rotate ▾", |ui| {
+        ui.menu_button("Rotate ⏷", |ui| {
             ui.set_min_width(160.0);
             for op in RotOp::ALL {
                 if ui.button(op.label()).clicked() {
@@ -205,7 +205,7 @@ fn image_group(app: &mut PaintApp, ui: &mut egui::Ui) {
 
 fn brushes_group(app: &mut PaintApp, ui: &mut egui::Ui) {
     let active = app.tool_kind == ToolKind::Brush;
-    let label = format!("{} ▾", app.settings.brush.label());
+    let label = format!("{} ⏷", app.settings.brush.label());
     let btn = egui::Button::new(label).selected(active);
     let resp = egui::menu::menu_custom_button(ui, btn, |ui| {
         ui.set_min_width(170.0);
@@ -335,9 +335,15 @@ fn view_tab(app: &mut PaintApp, ui: &mut egui::Ui) {
     });
     group(ui, "Show or hide", |ui| {
         ui.vertical(|ui| {
-            ui.add_enabled(false, egui::Checkbox::new(&mut false, "Rulers"));
-            ui.add_enabled(false, egui::Checkbox::new(&mut false, "Gridlines"));
+            ui.checkbox(&mut app.show_rulers, "Rulers").on_hover_text("Ctrl+R");
+            ui.checkbox(&mut app.show_grid, "Gridlines").on_hover_text("Ctrl+G");
             ui.checkbox(&mut app.show_statusbar, "Status bar");
         });
+    });
+    group(ui, "Display", |ui| {
+        if ui.button("Full\nscreen").on_hover_text("Full screen (F11) – click or press any key to return").clicked() {
+            app.enter_fullscreen(ui.ctx());
+        }
+        ui.checkbox(&mut app.show_thumbnail, "Thumbnail");
     });
 }

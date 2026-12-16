@@ -14,12 +14,22 @@ use crate::ui::dialogs::{PropsDlg, ResizeDlg};
 use crate::ui::palette::PaletteUi;
 
 mod image_ops;
+mod view;
 pub use image_ops::RotOp;
 
 pub const MIN_ZOOM: f32 = 0.125;
 pub const MAX_ZOOM: f32 = 8.0;
 /// Zoomstufen wie im Original (für +/−, Strg+Bild↑/↓).
 const ZOOM_LEVELS: &[f32] = &[0.125, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+
+/// Nächste Zoomstufe nach oben (`up`) bzw. unten.
+pub fn zoom_step(z: f32, up: bool) -> f32 {
+    if up {
+        ZOOM_LEVELS.iter().copied().find(|&l| l > z + 1e-3).unwrap_or(MAX_ZOOM)
+    } else {
+        ZOOM_LEVELS.iter().rev().copied().find(|&l| l < z - 1e-3).unwrap_or(MIN_ZOOM)
+    }
+}
 
 /// Abstand der Leinwand zum Rand der Arbeitsfläche (in Punkten).
 const CANVAS_MARGIN: f32 = 5.0;
@@ -87,6 +97,14 @@ pub struct PaintApp {
     pub zoom: f32,
     pub cursor_pos: Option<(i32, i32)>,
     pub show_statusbar: bool,
+    pub show_rulers: bool,
+    pub show_grid: bool,
+    pub show_thumbnail: bool,
+    /// „Full screen“: nur das Bild, beliebiger Klick/Taste beendet
+    pub fullscreen: bool,
+    fullscreen_just_entered: bool,
+    /// Lupe: dieser Bildpunkt soll nach dem Zoomen in der Mitte stehen
+    zoom_center: Option<Pos2>,
     pub ribbon_tab: RibbonTab,
 
     // Werkzeuge & Farben
@@ -150,6 +168,12 @@ impl PaintApp {
             zoom: 1.0,
             cursor_pos: None,
             show_statusbar: true,
+            show_rulers: false,
+            show_grid: false,
+            show_thumbnail: false,
+            fullscreen: false,
+            fullscreen_just_entered: false,
+            zoom_center: None,
             ribbon_tab: RibbonTab::Home,
             colors: Colors { color1: [0, 0, 0, 255], color2: WHITE },
             palette: PaletteUi::default(),
@@ -431,11 +455,16 @@ impl PaintApp {
             shift: self.shift,
             double_click: self.double_click,
             dt: self.dt,
+            zoom_request: None,
             back_to_previous_tool: false,
         };
         f(self.tool.as_mut(), &mut ctx);
-        if ctx.back_to_previous_tool {
+        let (back, zoom_req) = (ctx.back_to_previous_tool, ctx.zoom_request);
+        if back {
             self.select_tool(self.prev_tool);
+        }
+        if let Some((zoom_in, p)) = zoom_req {
+            self.magnify(zoom_in, p);
         }
     }
 
@@ -446,13 +475,17 @@ impl PaintApp {
     }
 
     pub fn zoom_in(&mut self) {
-        let z = ZOOM_LEVELS.iter().copied().find(|&l| l > self.zoom + 1e-3).unwrap_or(MAX_ZOOM);
-        self.set_zoom(z);
+        self.set_zoom(zoom_step(self.zoom, true));
     }
 
     pub fn zoom_out(&mut self) {
-        let z = ZOOM_LEVELS.iter().rev().copied().find(|&l| l < self.zoom - 1e-3).unwrap_or(MIN_ZOOM);
-        self.set_zoom(z);
+        self.set_zoom(zoom_step(self.zoom, false));
+    }
+
+    /// Lupe: zoomen und den Bildpunkt `p` in die Mitte holen.
+    fn magnify(&mut self, zoom_in: bool, p: Pos) {
+        self.zoom_center = Some(Pos2::new(p.x as f32 + 0.5, p.y as f32 + 0.5));
+        self.set_zoom(zoom_step(self.zoom, zoom_in));
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
@@ -478,6 +511,21 @@ impl PaintApp {
         });
         if file_cmd.is_some() {
             self.pending_cmd = file_cmd;
+        }
+
+        // View: Lineale (Strg+R), Gitter (Strg+G), Vollbild (F11)
+        let (rulers, grid, full) = ctx.input_mut(|i| {
+            use egui::{Key, KeyboardShortcut, Modifiers};
+            (
+                i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::R)),
+                i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::G)),
+                i.consume_shortcut(&KeyboardShortcut::new(Modifiers::NONE, Key::F11)),
+            )
+        });
+        self.show_rulers ^= rulers;
+        self.show_grid ^= grid;
+        if full {
+            self.enter_fullscreen(ctx);
         }
 
         if self.tool.wants_keyboard() {
@@ -623,7 +671,11 @@ impl PaintApp {
     fn canvas_view(&mut self, ui: &mut egui::Ui) {
         // Bei Zoomänderung den Scroll-Offset so anpassen, dass der Punkt unter
         // dem Mauszeiger (bzw. die Mitte) an derselben Stelle bleibt.
-        if self.zoom != self.drawn_zoom && self.last_viewport.is_positive() {
+        if let Some(c) = self.zoom_center.take().filter(|_| self.last_viewport.is_positive()) {
+            let half = self.last_viewport.size() / 2.0;
+            let new_off = c.to_vec2() * self.zoom + Vec2::splat(CANVAS_MARGIN) - half;
+            self.pending_scroll = Some(new_off.max(Vec2::ZERO));
+        } else if self.zoom != self.drawn_zoom && self.last_viewport.is_positive() {
             let anchor = ui
                 .ctx()
                 .pointer_hover_pos()
@@ -679,6 +731,9 @@ impl PaintApp {
             let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
             painter.image(tex.id(), canvas_rect, uv, Color32::WHITE);
         }
+        if self.show_grid {
+            view::draw_grid(&painter, canvas_rect, zoom, self.canvas.width(), self.canvas.height());
+        }
 
         // Leinwand-Interaktion. Die Fläche umfasst auch den Rand um die Leinwand,
         // damit Anfasser schwebender Formen am Bildrand greifbar bleiben.
@@ -703,6 +758,7 @@ impl PaintApp {
         let overlay_painter = ui.painter_at(overlay_clip);
         let ov = OverlayCtx {
             view: CanvasView { rect: canvas_rect, zoom },
+            viewport: self.last_viewport,
             hover,
             settings: &self.settings,
             colors: &self.colors,
@@ -833,8 +889,12 @@ impl PaintApp {
 
 impl eframe::App for PaintApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.handle_shortcuts(ctx);
         self.sync_texture(ctx);
+        if self.fullscreen {
+            self.fullscreen_view(ctx);
+            return;
+        }
+        self.handle_shortcuts(ctx);
 
         ui::ribbon::show(self, ctx);
         // Schwebende Form an geänderte Farbe/Stärke/Füllung anpassen, Airbrush sprühen
@@ -848,7 +908,13 @@ impl eframe::App for PaintApp {
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::default().fill(WORKSPACE_BG))
-            .show(ctx, |ui| self.canvas_view(ui));
+            .show(ctx, |ui| {
+                if self.show_rulers {
+                    self.rulers(ui);
+                }
+                self.canvas_view(ui)
+            });
+        self.thumbnail_window(ctx);
         ui::palette::edit_colors_window(ctx, &mut self.colors, &mut self.palette);
         ui::dialogs::show(self, ctx);
 
